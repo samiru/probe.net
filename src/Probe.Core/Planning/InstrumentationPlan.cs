@@ -19,7 +19,7 @@ public static class ProbeKindNames
 
     public static readonly IReadOnlySet<string> ImplementedInCurrentPhase = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        Method, Await, Invocation, Block, Statement, Loop, Branch, Counter
+        Method, Await, Invocation, Block, Statement, Loop, Branch, Counter, Value
     };
 }
 

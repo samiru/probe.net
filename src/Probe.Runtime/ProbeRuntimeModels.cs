@@ -15,7 +15,9 @@ internal readonly record struct ProbeEventRecord(
     byte Outcome,
     string? ExceptionType,
     long? IterationCount = null,
-    long? MaxIterationTicks = null);
+    long? MaxIterationTicks = null,
+    long? ObservedValue = null,
+    string? ObservedValueKind = null);
 
 internal sealed class InvocationFrame
 {
@@ -45,6 +47,7 @@ public sealed class ProbeRuntimeOptions
     public string SessionId { get; set; } = "default";
     public string? OutputPath { get; set; }
     public string? StatsPath { get; set; }
+    public string? DiagnosticsOutputPath { get; set; }
     public string? CollectorPipeName { get; set; }
     public string? ManifestPath { get; set; }
     public bool Enabled { get; set; }
@@ -52,6 +55,7 @@ public sealed class ProbeRuntimeOptions
     public bool CaptureExceptions { get; set; } = true;
     public bool CaptureThreadId { get; set; } = true;
     public bool EnableActivityPropagation { get; set; } = true;
+    public bool CaptureRuntimeDiagnostics { get; set; } = false;
     public IReadOnlyCollection<string>? InitiallyDisabledProbes { get; set; }
     public IReadOnlyCollection<string>? InitiallyEnabledProbesOnly { get; set; }
 }

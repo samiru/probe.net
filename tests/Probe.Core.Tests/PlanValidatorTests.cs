@@ -69,7 +69,7 @@ public sealed class PlanValidatorTests
     }
 
     [Fact]
-    public void Validate_FuturePhaseProbe_ProducesWarningNotError()
+    public void Validate_AllImplementedProbeKinds_SucceedWithoutWarnings()
     {
         var plan = new InstrumentationPlan
         {
@@ -81,15 +81,19 @@ public sealed class PlanValidatorTests
                 new TargetSelector
                 {
                     Type = "App.Service",
-                    Probes = [ProbeKindNames.Method, ProbeKindNames.Value]
+                    Probes =
+                    [
+                        ProbeKindNames.Method, ProbeKindNames.Await, ProbeKindNames.Invocation,
+                        ProbeKindNames.Block, ProbeKindNames.Statement, ProbeKindNames.Loop,
+                        ProbeKindNames.Branch, ProbeKindNames.Counter, ProbeKindNames.Value
+                    ]
                 }
             ]
         };
 
         var result = PlanValidator.Validate(plan);
         Assert.True(result.IsValid);
-        Assert.Single(result.Warnings);
-        Assert.Contains("value", result.Warnings[0], StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(result.Warnings);
     }
 
     [Fact]

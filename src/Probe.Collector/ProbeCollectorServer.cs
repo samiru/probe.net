@@ -365,6 +365,26 @@ public sealed class ProbeCollectorServer : IAsyncDisposable
                 }
                 break;
             }
+            case "diagnostics":
+            {
+                if (!root.TryGetProperty("payload", out var payload))
+                {
+                    return;
+                }
+
+                var rawDiagJson = payload.GetRawText();
+                var pid = conn.ProcessId;
+                lock (_stateLock)
+                {
+                    if (_activeSessionDir is null)
+                    {
+                        return;
+                    }
+                    var diagPath = Path.Combine(_activeSessionDir, $"diagnostics-{pid}.jsonl");
+                    File.AppendAllText(diagPath, rawDiagJson + Environment.NewLine);
+                }
+                break;
+            }
             case "stats":
             {
                 var dropped = root.TryGetProperty("droppedEvents", out var d) ? d.GetInt64() : 0;

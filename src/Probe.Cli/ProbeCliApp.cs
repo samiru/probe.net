@@ -7,6 +7,7 @@ using Probe.Analysis;
 using Probe.Build;
 using Probe.Collector;
 using Probe.Core.Collector;
+using Probe.Core.Diagnostics;
 using Probe.Core.Json;
 using Probe.Core.Planning;
 using Probe.Roslyn;
@@ -45,7 +46,7 @@ public sealed class ProbeCliApp
 
         if (parsed.HasFlag("--version"))
         {
-            _stdout.WriteLine("probe 0.2.0-phase2");
+            _stdout.WriteLine("probe 0.5.0-phase5");
             return ExitCodes.Success;
         }
 
@@ -63,6 +64,8 @@ public sealed class ProbeCliApp
                 "run" => await HandleRunAsync(parsed, jsonMode, cancellationToken),
                 "collect" => await HandleCollectAsync(parsed, jsonMode, cancellationToken),
                 "probes" => await HandleProbesAsync(parsed, jsonMode, cancellationToken),
+                "playwright" => HandlePlaywright(parsed, jsonMode),
+                "mcp" => await HandleMcpAsync(cancellationToken),
                 "sessions" => HandleSessions(parsed, jsonMode),
                 "analyze" => HandleAnalyze(parsed, jsonMode),
                 "tree" => HandleTree(parsed, jsonMode),
@@ -389,6 +392,7 @@ public sealed class ProbeCliApp
             scenario: parsed.GetOption("--scenario"),
             bufferCapacity: parsed.GetIntOption("--buffer-capacity", 65536),
             collectorPipePrefix: pipePrefix,
+            captureDiagnostics: parsed.HasFlag("--diagnostics"),
             cancellationToken: ct);
 
         if (jsonMode)
@@ -680,6 +684,54 @@ public sealed class ProbeCliApp
         Process.Start(psi);
     }
 
+    private int HandlePlaywright(ParsedArgs parsed, bool jsonMode)
+    {
+        if (parsed.Positionals.Count < 3 || !parsed.Positionals[1].Equals("import", StringComparison.OrdinalIgnoreCase))
+        {
+            _stderr.WriteLine("Usage: probe playwright import <measurements.json> [--session <id|latest>] [--json]");
+            return ExitCodes.UsageOrValidationError;
+        }
+
+        var filePath = Path.GetFullPath(parsed.Positionals[2]);
+        if (!File.Exists(filePath))
+        {
+            _stderr.WriteLine($"Playwright measurements file not found: '{filePath}'.");
+            return ExitCodes.UsageOrValidationError;
+        }
+
+        var text = File.ReadAllText(filePath);
+        List<BrowserPaintMeasurement> items;
+        if (text.TrimStart().StartsWith('['))
+        {
+            items = JsonSerializer.Deserialize<List<BrowserPaintMeasurement>>(text, ProbeJson.Pretty) ?? [];
+        }
+        else
+        {
+            var single = JsonSerializer.Deserialize<BrowserPaintMeasurement>(text, ProbeJson.Pretty);
+            items = single is not null ? [single] : [];
+        }
+
+        var store = new SessionStore(ProbePaths.GetSessionsRoot());
+        var sessionId = store.ResolveSessionId(parsed.GetOption("--session"));
+        var imported = store.ImportPlaywrightMeasurements(sessionId, items);
+
+        if (jsonMode)
+        {
+            WriteJson(new { sessionId, importedCount = imported });
+            return ExitCodes.Success;
+        }
+
+        _stdout.WriteLine($"Imported {imported} Playwright measurement(s) into session '{sessionId}'.");
+        return ExitCodes.Success;
+    }
+
+    private async Task<int> HandleMcpAsync(CancellationToken ct)
+    {
+        var server = new ProbeMcpServer(Console.In, _stdout, _stderr);
+        await server.RunAsync(ct).ConfigureAwait(false);
+        return ExitCodes.Success;
+    }
+
     private int HandleSessions(ParsedArgs parsed, bool jsonMode)
     {
         var store = new SessionStore(ProbePaths.GetSessionsRoot());
@@ -716,7 +768,9 @@ public sealed class ProbeCliApp
             data.Metadata,
             topHotspots: parsed.GetIntOption("--top", 20),
             maxTreeDepth: parsed.GetIntOption("--depth", 8),
-            markers: data.Markers);
+            markers: data.Markers,
+            diagnosticsSamples: data.DiagnosticsSamples,
+            browserMeasurements: data.BrowserMeasurements);
 
         if (jsonMode)
         {
@@ -730,6 +784,8 @@ public sealed class ProbeCliApp
                 markers = report.Markers,
                 distributedTraces = report.DistributedTraces,
                 blazorDiagnostics = report.BlazorDiagnostics,
+                runtimeDiagnostics = report.RuntimeDiagnostics,
+                browserCorrelations = report.BrowserCorrelations,
                 quality = report.Quality,
                 measurementNote = report.MeasurementNote
             });
@@ -1051,7 +1107,9 @@ public sealed class ProbeCliApp
               probe instrument <plan.json> [--workspace <dir>] [--vs-profile] [--pipe <prefix>] [--json]
               probe prepare-vs [--workspace <dir>] [--session <id>] [--pipe <prefix>] [--json]
               probe build [--workspace <dir>] [--session <id>] [--no-restore] [--json]
-              probe run [--workspace <dir>] [--session <id>] [--project <name>] [--scenario <label>] [--pipe <prefix>|--attach] [--json] [-- <args...>]
+              probe run [--workspace <dir>] [--session <id>] [--project <name>] [--scenario <label>] [--pipe <prefix>|--attach] [--diagnostics] [--json] [-- <args...>]
+              probe playwright import <measurements.json> [--session <id|latest>] [--json]
+              probe mcp
 
               probe collect serve [--pipe <prefix>] [--manifest <path>] [--workspace <dir>] [--session <name>]
               probe collect start [--session <name>] [--scenario <label>] [--workspace <dir>] [--manifest <path>] [--pipe <prefix>] [--json]

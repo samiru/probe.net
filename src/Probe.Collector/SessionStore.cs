@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Probe.Core.Collector;
+using Probe.Core.Diagnostics;
 using Probe.Core.Json;
 using Probe.Core.Manifest;
 using Probe.Core.Telemetry;
@@ -12,7 +13,9 @@ public sealed record LoadedSessionData(
     ProbeManifest Manifest,
     List<ProbeEvent> Events,
     List<RuntimeProcessStats> ProcessStats,
-    List<ScenarioMarker> Markers);
+    List<ScenarioMarker> Markers,
+    List<RuntimeDiagnosticsSample> DiagnosticsSamples,
+    List<BrowserPaintMeasurement> BrowserMeasurements);
 
 public sealed record ProcessRunResult(
     SessionMetadata Metadata,
@@ -229,7 +232,87 @@ public sealed class SessionStore
             }
         }
 
-        return new LoadedSessionData(metadata, manifest, events, stats, markers);
+        var diagnostics = new List<RuntimeDiagnosticsSample>();
+        foreach (var file in Directory.EnumerateFiles(dir, "diagnostics*.jsonl"))
+        {
+            foreach (var line in ReadSharedLines(file))
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                try
+                {
+                    var sample = JsonSerializer.Deserialize<RuntimeDiagnosticsSample>(line, ProbeJson.Compact);
+                    if (sample is not null) diagnostics.Add(sample);
+                }
+                catch { }
+            }
+        }
+
+        var browserMeasurements = new List<BrowserPaintMeasurement>();
+        var pwPath = Path.Combine(dir, "playwright.json");
+        if (File.Exists(pwPath))
+        {
+            try
+            {
+                var loaded = JsonSerializer.Deserialize<List<BrowserPaintMeasurement>>(ReadSharedText(pwPath), ProbeJson.Pretty);
+                if (loaded is not null) browserMeasurements.AddRange(loaded);
+            }
+            catch { }
+        }
+
+        return new LoadedSessionData(metadata, manifest, events, stats, markers, diagnostics, browserMeasurements);
+    }
+
+    public int ImportPlaywrightMeasurements(string? sessionIdOrLatest, IReadOnlyList<BrowserPaintMeasurement> measurements)
+    {
+        var sessionId = ResolveSessionId(sessionIdOrLatest);
+        var dir = GetSessionDirectory(sessionId);
+        var pwPath = Path.Combine(dir, "playwright.json");
+
+        var existing = new List<BrowserPaintMeasurement>();
+        if (File.Exists(pwPath))
+        {
+            try
+            {
+                var prev = JsonSerializer.Deserialize<List<BrowserPaintMeasurement>>(ReadSharedText(pwPath), ProbeJson.Pretty);
+                if (prev is not null) existing.AddRange(prev);
+            }
+            catch { }
+        }
+
+        existing.AddRange(measurements);
+        File.WriteAllText(pwPath, JsonSerializer.Serialize(existing, ProbeJson.Pretty));
+
+        // Also append scenario markers for timeline correlation
+        var markersPath = Path.Combine(dir, "markers.jsonl");
+        var idx = 0;
+        foreach (var m in measurements)
+        {
+            idx++;
+            var startMarker = new ScenarioMarker
+            {
+                MarkerId = $"pw-start-{idx:D4}",
+                SessionId = sessionId,
+                Name = $"Playwright:{m.Scenario}",
+                Phase = "start",
+                TimestampUtc = m.ActionStartUtc,
+                TimestampUtcTicks = m.ActionStartUtc.Ticks,
+                Details = m.Url
+            };
+            var paintMarker = new ScenarioMarker
+            {
+                MarkerId = $"pw-paint-{idx:D4}",
+                SessionId = sessionId,
+                Name = $"Playwright:{m.Scenario} (paint)",
+                Phase = "end",
+                TimestampUtc = m.PaintCompleteUtc,
+                TimestampUtcTicks = m.PaintCompleteUtc.Ticks,
+                Details = $"actionToPaintMs={m.ActionToPaintMs}"
+            };
+            File.AppendAllText(markersPath, JsonSerializer.Serialize(startMarker, ProbeJson.Compact) + Environment.NewLine);
+            File.AppendAllText(markersPath, JsonSerializer.Serialize(paintMarker, ProbeJson.Compact) + Environment.NewLine);
+        }
+
+        return measurements.Count;
     }
 
     public int CleanAllSessions()
@@ -283,6 +366,7 @@ public sealed class InstrumentedProcessRunner
         string? scenario = null,
         int bufferCapacity = 65536,
         string? collectorPipePrefix = null,
+        bool captureDiagnostics = false,
         CancellationToken cancellationToken = default)
     {
         if (!workspaceState.BuildSucceeded || workspaceState.BuiltProjectOutputs.Count == 0)
@@ -350,6 +434,10 @@ public sealed class InstrumentedProcessRunner
         psi.Environment["PROBE_MANIFEST_PATH"] = workspaceState.ManifestPath;
         psi.Environment["PROBE_ENABLED"] = "1";
         psi.Environment["PROBE_BUFFER_CAPACITY"] = bufferCapacity.ToString();
+        if (captureDiagnostics)
+        {
+            psi.Environment["PROBE_CAPTURE_DIAGNOSTICS"] = "1";
+        }
 
         if (useCollector)
         {

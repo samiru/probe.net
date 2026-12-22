@@ -544,4 +544,70 @@ public sealed class FineGrainedRewriterTests : IDisposable
         Assert.Single(events, e => e.EventType == "counter");
         Assert.Equal(2, events.Count(e => e.EventType == "statement"));
     }
+
+    [Fact]
+    public void ValueProbe_CapturesSafeMetadataOnlyAndNeverEnumeratesIEnumerable()
+    {
+        const string source = """
+            #nullable enable
+            using System.Collections.Generic;
+
+            namespace Sample;
+
+            public sealed class ValueSubject
+            {
+                public int Process(int count, bool flag, string? text, List<int> list, IEnumerable<int> lazy)
+                {
+                    return count + (flag ? 1 : 0) + (text?.Length ?? 0) + list.Count;
+                }
+            }
+            """;
+
+        var plan = new InstrumentationPlan
+        {
+            Session = "value-test",
+            Solution = "Test.sln",
+            Targets =
+            [
+                new TargetSelector
+                {
+                    Type = "Sample.ValueSubject",
+                    Method = "Process",
+                    Probes = [ProbeKindNames.Method, ProbeKindNames.Value]
+                }
+            ]
+        };
+
+        var (_, manifest, errors, comp) = RewriteAndCompile(source, plan);
+
+        Assert.Empty(errors);
+        Assert.Empty(comp.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.Equal(5, manifest.Probes.Count(p => p.ProbeKind == ProbeKindNames.Value));
+
+        var enumerated = false;
+        IEnumerable<int> GuardedLazy()
+        {
+            enumerated = true;
+            yield return 1;
+        }
+
+        int res = 0;
+        var events = ExecuteWithTelemetry(comp, (_, asm) =>
+        {
+            dynamic subj = Activator.CreateInstance(asm.GetType("Sample.ValueSubject")!)!;
+            res = (int)subj.Process(7, true, "hello", new List<int> { 1, 2, 3 }, GuardedLazy());
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(16, res);
+        Assert.False(enumerated, "Value probe MUST NEVER enumerate IEnumerable<T>!");
+
+        var valEvents = events.Where(e => e.EventType == "value").ToList();
+        Assert.Equal(5, valEvents.Count);
+        Assert.Contains(valEvents, e => e.ObservedValueKind == "numeric" && e.ObservedValue == 7);
+        Assert.Contains(valEvents, e => e.ObservedValueKind == "boolean" && e.ObservedValue == 1);
+        Assert.Contains(valEvents, e => e.ObservedValueKind == "string_length" && e.ObservedValue == 5);
+        Assert.Contains(valEvents, e => e.ObservedValueKind == "collection_count" && e.ObservedValue == 3);
+        Assert.Contains(valEvents, e => e.ObservedValueKind == "null_check" && e.ObservedValue == 1);
+    }
 }

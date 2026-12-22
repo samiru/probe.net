@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Probe.Benchmarks</RootNamespace>
+    <AssemblyName>Probe.Benchmarks</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Probe.Runtime\Probe.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\Probe.Core\Probe.Core.csproj" />
+  </ItemGroup>
+</Project>

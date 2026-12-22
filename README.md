@@ -142,7 +142,9 @@ Plans follow [schemas/instrumentation-plan.schema.json](schemas/instrumentation-
 | `probe instrument <plan.json> [--workspace <dir>] [--vs-profile] [--pipe <prefix>] [--json]` | Rewrite selected targets into an isolated workspace (optionally patching isolated VS launch profiles) |
 | `probe prepare-vs [--workspace <dir>] [--session <id>] [--pipe <prefix>] [--json]` | Prepare an isolated workspace for Visual Studio F5 debugging (Workflow B) |
 | `probe build [--workspace <dir>] [--session <id>] [--json]` | Compile isolated workspace with portable PDBs and staleness checks |
-| `probe run [--workspace <dir>] [--scenario <label>] [--pipe <prefix>\|--attach] [--json] -- <args>` | Launch instrumented binary standalone or attached to a live collector |
+| `probe run [--workspace <dir>] [--scenario <label>] [--pipe <prefix>\|--attach] [--diagnostics] [--json] -- <args>` | Launch instrumented binary standalone or attached to a live collector (with optional `System.Runtime` diagnostics) |
+| `probe playwright import <file.json> [--session <id\|latest>] [--json]` | Import Playwright browser-paint measurements and correlate against server spans |
+| `probe mcp` | Start stdio JSON-RPC 2.0 MCP server exposing 14 Probe.NET tools to AI agents |
 | `probe collect start\|stop\|pause\|resume\|clear\|mark\|status\|processes [--pipe <prefix>] [--json]` | Control the local user-scoped multi-process telemetry collector |
 | `probe probes list\|enable\|disable\|reset [--id\|--method\|--namespace\|--type <pat>] [--json]` | Inspect and toggle compiled-in probes live without restarting the app |
 | `probe sessions list [--json]` | List recorded investigation sessions |
@@ -199,8 +201,21 @@ docs/
 - **Phase 1 — Working Vertical Slice**: Complete
 - **Phase 2 — Dynamic Probe Control & Local Collector**: Complete (user-scoped named-pipe IPC, multi-process sessions, live probe toggling; disabled-probe overhead `25.7 ns/call` global off, `55.0 ns/call` selective off, `0 B` allocated)
 - **Phase 3 — Fine-Grained Instrumentation**: Complete (`await`, `invocation`, `loop`, `branch`, `block`, `statement`, and `counter` probes with Roslyn `AnalyzeDataFlow` scope validation)
-- **Phase 4 — Enterprise Application Support**: Complete (multi-project `Probe.Sample.Enterprise.sln`, Blazor Server code-behind diagnostics, W3C `Activity`/`ActivitySource` distributed HTTP tracing, Visual Studio F5 workflow; 43/43 automated tests passing)
-- **Phase 5 — Advanced Diagnostics** *(Next)*: EventPipe correlation, Razor-generated C# research, Hot Reload study, MCP server, Playwright integration, overhead benchmarks
+- **Phase 4 — Enterprise Application Support**: Complete (multi-project `Probe.Sample.Enterprise.sln`, Blazor Server code-behind diagnostics, W3C `Activity`/`ActivitySource` distributed HTTP tracing, Visual Studio F5 workflow)
+- **Phase 5 — Advanced Diagnostics & Ecosystem**: Complete (`System.Runtime` EventListener diagnostics correlation, safe `value` probes, stdio MCP server `probe mcp`, Playwright browser-paint correlation, Release-mode `Probe.Benchmarks`, Razor/Hot Reload feasibility study; **46/46 automated tests passing**)
+
+## Measured Overhead (`Release`, `.NET 10.0.16`, `win-x64`)
+
+| Scenario | Mean (ns/call) | Alloc (B/call) | Dropped |
+|---|---:|---:|---:|
+| Original uninstrumented (1M calls) | 1.3 | 0.0 | 0 |
+| Globally disabled probe (1M calls) | **15.2** | **0.0** | 0 |
+| Selectively disabled probe (1M calls) | **36.9** | **0.0** | 0 |
+| Enabled — JSONL writer (100k calls) | 1,036.9 | 673.2 | 0 |
+| Enabled — JSONL + W3C Activity (100k calls) | 1,545.3 | 1,089.3 | 0 |
+| Concurrent async (64 workers x 1k = 64k spans) | 1,099.3 | — | 0 |
+
+See [docs/benchmarks.md](docs/benchmarks.md) for methodology and commands.
 
 ---
 
@@ -215,4 +230,8 @@ docs/
 - [docs/instrumentation.md](docs/instrumentation.md) — Roslyn rewriting rules and skipped constructs
 - [docs/agent-workflow.md](docs/agent-workflow.md) — Iterative AI agent investigation walkthrough
 - [docs/visual-studio.md](docs/visual-studio.md) — Visual Studio F5 debugging workflow (Workflow B)
+- [docs/mcp.md](docs/mcp.md) — Model Context Protocol (MCP) server configuration and tools
+- [docs/playwright.md](docs/playwright.md) — Playwright browser-paint correlation guide
+- [docs/benchmarks.md](docs/benchmarks.md) — Release-mode measured performance overhead
+- [docs/razor-and-hot-reload.md](docs/razor-and-hot-reload.md) — Technical notes on Razor `.g.cs` & Hot Reload
 - [docs/limitations.md](docs/limitations.md) — Current scope boundaries and measurement semantics

@@ -1,36 +1,31 @@
 # Probe.NET Tasks
 
 ## Phase 0 — Technical Feasibility (Complete)
-
-- [x] **T0.1–T0.4**: Environment inspection, design docs, solution scaffolding, Roslyn/MSBuild/AsyncLocal feasibility.
+- [x] **T0.1–T0.4**: Environment inspection, architecture docs, solution scaffolding, Roslyn/MSBuild/AsyncLocal feasibility.
 
 ## Phase 1 — Working Vertical Slice (Complete — commit `41a2df2`)
-
 - [x] **T1.1–T1.9**: `Probe.Core`, `Probe.Runtime`, `Probe.Roslyn`, `Probe.Build`, `Probe.Collector`, `Probe.Analysis`, `Probe.Cli`, `Probe.Sample.Api`, end-to-end integration tests, `README.md`.
 
 ## Phase 2 — Dynamic Probe Control & Local Collector (Complete — commit `efde2ee`)
-
-- [x] **T2.1–T2.7**: User-scoped dual named-pipe IPC (`PipeOptions.CurrentUserOnly`), `hello_ack` atomic startup sync, multi-process collector server/client, `probe collect`, `probe probes`, `probe timeline`, `probe compare`, disabled-probe overhead measurement.
+- [x] **T2.1–T2.7**: User-scoped dual named-pipe IPC (`PipeOptions.CurrentUserOnly`), `hello_ack` atomic startup sync, multi-process collector server/client, `probe collect`, `probe probes`, `probe timeline`, `probe compare`.
 
 ## Phase 3 — Fine-Grained Instrumentation (Complete — commit `28b4951`)
-
 - [x] **T3.1–T3.6**: `await`, `invocation`, `loop` (`ProbeLoopScope`), `branch`, `block` (`AnalyzeDataFlow` scope validation), `statement`, and `counter` probes.
 
-## Phase 4 — Enterprise Application Support (Complete)
+## Phase 4 — Enterprise Application Support (Complete — commit `75f92c9`)
+- [x] **T4.1–T4.4**: Multi-project `Probe.Sample.Enterprise.sln`, Blazor Server code-behind instrumentation & `BlazorDiagnosticsAnalyzer` (`samples/Probe.Sample.Blazor`), W3C `Activity`/`ActivitySource` distributed HTTP tracing, Visual Studio F5 workflow (`--vs-profile`, `prepare-vs`, `docs/visual-studio.md`).
 
-- [x] **T4.1 Multi-project solution instrumentation (`samples/Probe.Sample.Enterprise.sln`)**
-  - Acceptance: Inspects, instruments, builds, and collects across multi-project `.sln` (`Probe.Sample.Blazor` + `Probe.Sample.Api`) without modifying original source files.
-- [x] **T4.2 Blazor Server code-behind lifecycle instrumentation & diagnostics (`samples/Probe.Sample.Blazor`)**
-  - Acceptance: Instruments `EventHistory.razor.cs` (`OnInitializedAsync`, `OnParametersSetAsync`, `OnAfterRenderAsync`, `RefreshBatchAsync` / `StateHasChanged` calls); `BlazorDiagnosticsAnalyzer` detects `RepeatedParameterProcessing`, `DuplicateLifecycleDataLoading`, `ExcessiveRenderRequests` and notes browser-paint boundary.
-- [x] **T4.3 Distributed tracing via `Activity` / `ActivitySource` / W3C Trace Context / OpenTelemetry**
-  - Acceptance: `ProbeRuntime.ActivitySource` integrates with OpenTelemetry listeners; `ProbeScope` propagates standard W3C `traceparent` over `HttpClient` to ASP.NET Core; `SessionAnalyzer` stitches cross-process spans and reports `DistributedTraces`.
-- [x] **T4.4 Visual Studio F5 debugging workflow (Workflow B)**
-  - Acceptance: `probe instrument --vs-profile` / `probe prepare-vs` patches isolated `Properties/launchSettings.json` with `"Probe.NET (Instrumented)"` profile without touching original repo; documented in `docs/visual-studio.md`.
+## Phase 5 — Advanced Diagnostics & Ecosystem (Complete)
 
-## Phase 5 — Advanced Diagnostics & Ecosystem (Next)
-
-- [ ] **T5.1 EventPipe correlation (CPU sampling, GC, allocation sampling, lock contention, thread pool)**
-- [ ] **T5.2 Performance benchmark suite (`tests/Probe.Benchmarks`) with published measured overhead**
-- [ ] **T5.3 Razor-generated `.g.cs` instrumentation research & Hot Reload feasibility**
-- [ ] **T5.4 MCP server interface over Probe application services**
-- [ ] **T5.5 Playwright browser-paint correlation hook**
+- [x] **T5.1 Runtime EventListener / EventCounter diagnostics correlation (`--diagnostics`)**
+  - Acceptance: `ProbeDiagnosticsListener` captures `System.Runtime` CPU, GC heap, Gen 0/1/2, allocation rate, lock contention, thread pool, and exception counters without elevated privileges or external packages; `SessionAnalyzer` correlates into `runtimeDiagnostics`.
+- [x] **T5.2 Safe opt-in `value` probes**
+  - Acceptance: `CompositeProbeRewriter` + `ProbeScope.RecordValue` safely captures numeric, boolean, string length, array/collection count, and null-check metadata without enumerating `IEnumerable<T>` or evaluating arbitrary expressions.
+- [x] **T5.3 Stdio JSON-RPC 2.0 MCP server (`probe mcp`)**
+  - Acceptance: `ProbeMcpServer` implements `initialize`, `ping`, `tools/list` (14 tools), and `tools/call` over Probe.NET's deterministic CLI/application services; verified in automated JSON-RPC tests.
+- [x] **T5.4 Playwright browser-paint correlation (`probe playwright import`)**
+  - Acceptance: Imports Playwright `BrowserPaintMeasurement` JSON into sessions (`playwright.json` + timeline markers) and reports `BrowserActionToPaintMs`, `ServerMeasuredMs`, and `ClientAndNetworkDeltaMs`.
+- [x] **T5.5 Performance benchmark suite (`tests/Probe.Benchmarks`) with published measured overhead**
+  - Acceptance: Executed in Release mode across all 6 scenarios (uninstrumented, globally disabled, selectively disabled, enabled without/with W3C `Activity`, 64-worker concurrent async); real measured numbers published in `docs/benchmarks.md` and `README.md`.
+- [x] **T5.6 Razor `.g.cs` & Hot Reload technical investigation**
+  - Acceptance: Findings, constraints, and recommended strategies documented in `docs/razor-and-hot-reload.md`.

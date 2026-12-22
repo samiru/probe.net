@@ -42,10 +42,11 @@ Deliver an end-to-end CLI pipeline producing real measurements from a sample app
 - [x] Distributed tracing via `System.Diagnostics.Activity`, `ActivitySource("Probe.Runtime")`, W3C `traceparent`, and cross-process trace stitching
 - [x] Visual Studio F5 debugging workflow (`probe instrument --vs-profile`, `probe prepare-vs`, `docs/visual-studio.md`)
 
-## Phase 5 — Advanced Diagnostics & Ecosystem (Next)
-- EventPipe correlation (CPU sampling, GC, allocations, lock contention, thread pool)
-- Razor-generated `.g.cs` instrumentation research
-- Hot Reload feasibility study
-- MCP server over `Probe` application services
-- Playwright browser-paint integration
-- Performance benchmark suite (`Probe.Benchmarks`) with published measured overhead
+## Phase 5 — Advanced Diagnostics & Ecosystem (Complete)
+- [x] Runtime diagnostics correlation (`System.Runtime` EventListener/EventCounters: CPU, GC, allocations, lock contention, thread pool, exceptions via `--diagnostics`)
+- [x] Safe opt-in `value` probes (numeric, boolean, string length, collection count, null check — never enumerates `IEnumerable`)
+- [x] Stdio JSON-RPC 2.0 MCP server (`probe mcp`, 14 tools, `docs/mcp.md`)
+- [x] Playwright browser-paint correlation (`probe playwright import`, `docs/playwright.md`)
+- [x] Release-mode performance benchmark suite (`tests/Probe.Benchmarks`) with published real measured overhead (`docs/benchmarks.md`)
+- [x] Razor-generated `.g.cs` & Hot Reload technical feasibility study (`docs/razor-and-hot-reload.md`)
+- [ ] Optional SQLite index for very large sessions & inline `.razor` `@code` block rewriting (future enhancements)

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Probe.Core.Collector;
+using Probe.Core.Diagnostics;
 using Probe.Core.Manifest;
 using Probe.Core.Planning;
 using Probe.Core.Telemetry;
@@ -16,7 +17,9 @@ public sealed class SessionAnalyzer
         SessionMetadata? metadata = null,
         int topHotspots = 20,
         int maxTreeDepth = 16,
-        IReadOnlyList<ScenarioMarker>? markers = null)
+        IReadOnlyList<ScenarioMarker>? markers = null,
+        IReadOnlyList<RuntimeDiagnosticsSample>? diagnosticsSamples = null,
+        IReadOnlyList<BrowserPaintMeasurement>? browserMeasurements = null)
     {
         var probeMap = manifest.Probes.ToDictionary(p => p.ProbeId, StringComparer.Ordinal);
         var quality = new SessionQuality
@@ -259,6 +262,8 @@ public sealed class SessionAnalyzer
             .ToList();
 
         var blazorDiagnostics = BlazorDiagnosticsAnalyzer.Analyze(manifest, symbolStatsList, callTree);
+        var runtimeDiagnostics = BuildRuntimeDiagnosticsSummary(diagnosticsSamples);
+        var browserCorrelations = BuildBrowserCorrelations(browserMeasurements, events, sessionDurationMs);
 
         return new AnalysisReport
         {
@@ -272,8 +277,96 @@ public sealed class SessionAnalyzer
             Markers = markers?.ToList() ?? [],
             DistributedTraces = distributedTraces,
             BlazorDiagnostics = blazorDiagnostics,
+            RuntimeDiagnostics = runtimeDiagnostics,
+            BrowserCorrelations = browserCorrelations,
             Quality = quality
         };
+    }
+
+    private static RuntimeDiagnosticsSummary? BuildRuntimeDiagnosticsSummary(
+        IReadOnlyList<RuntimeDiagnosticsSample>? samples)
+    {
+        if (samples is null || samples.Count == 0)
+        {
+            return null;
+        }
+
+        var cpuVals = samples.Where(s => s.CpuUsagePercent.HasValue).Select(s => s.CpuUsagePercent!.Value).ToList();
+        var wsVals = samples.Where(s => s.WorkingSetMb.HasValue).Select(s => s.WorkingSetMb!.Value).ToList();
+        var heapVals = samples.Where(s => s.GcHeapSizeMb.HasValue).Select(s => s.GcHeapSizeMb!.Value).ToList();
+
+        long gen0Delta = 0, gen1Delta = 0, gen2Delta = 0, lockDelta = 0;
+        foreach (var byPid in samples.GroupBy(s => s.ProcessId))
+        {
+            var ordered = byPid.OrderBy(s => s.TimestampUtcTicks).ToList();
+            var g0 = ordered.Where(s => s.Gen0Collections.HasValue).Select(s => s.Gen0Collections!.Value).ToList();
+            var g1 = ordered.Where(s => s.Gen1Collections.HasValue).Select(s => s.Gen1Collections!.Value).ToList();
+            var g2 = ordered.Where(s => s.Gen2Collections.HasValue).Select(s => s.Gen2Collections!.Value).ToList();
+            var lc = ordered.Where(s => s.LockContentionCount.HasValue).Select(s => s.LockContentionCount!.Value).ToList();
+
+            if (g0.Count >= 2) gen0Delta += Math.Max(0, g0[^1] - g0[0]); else if (g0.Count == 1) gen0Delta += g0[0];
+            if (g1.Count >= 2) gen1Delta += Math.Max(0, g1[^1] - g1[0]); else if (g1.Count == 1) gen1Delta += g1[0];
+            if (g2.Count >= 2) gen2Delta += Math.Max(0, g2[^1] - g2[0]); else if (g2.Count == 1) gen2Delta += g2[0];
+            if (lc.Count >= 2) lockDelta += Math.Max(0, lc[^1] - lc[0]); else if (lc.Count == 1) lockDelta += lc[0];
+        }
+
+        return new RuntimeDiagnosticsSummary
+        {
+            SampleCount = samples.Count,
+            PeakCpuPercent = cpuVals.Count > 0 ? Math.Round(cpuVals.Max(), 2) : null,
+            MeanCpuPercent = cpuVals.Count > 0 ? Math.Round(cpuVals.Average(), 2) : null,
+            PeakWorkingSetMb = wsVals.Count > 0 ? Math.Round(wsVals.Max(), 2) : null,
+            PeakGcHeapMb = heapVals.Count > 0 ? Math.Round(heapVals.Max(), 2) : null,
+            Gen0Delta = gen0Delta,
+            Gen1Delta = gen1Delta,
+            Gen2Delta = gen2Delta,
+            PeakAllocationRateBytes = samples.Where(s => s.AllocationRateBytes.HasValue).Select(s => s.AllocationRateBytes!.Value).DefaultIfEmpty(0).Max(),
+            LockContentionDelta = lockDelta,
+            PeakThreadPoolThreads = samples.Where(s => s.ThreadPoolThreadCount.HasValue).Select(s => s.ThreadPoolThreadCount!.Value).DefaultIfEmpty(0).Max(),
+            PeakThreadPoolQueueLength = samples.Where(s => s.ThreadPoolQueueLength.HasValue).Select(s => s.ThreadPoolQueueLength!.Value).DefaultIfEmpty(0).Max(),
+            RuntimeExceptionCount = samples.Where(s => s.ExceptionCount.HasValue).Sum(s => s.ExceptionCount!.Value)
+        };
+    }
+
+    private static List<BrowserCorrelationEntry> BuildBrowserCorrelations(
+        IReadOnlyList<BrowserPaintMeasurement>? measurements,
+        IReadOnlyList<ProbeEvent> events,
+        double sessionDurationMs)
+    {
+        if (measurements is null || measurements.Count == 0)
+        {
+            return [];
+        }
+
+        var list = new List<BrowserCorrelationEntry>(measurements.Count);
+        foreach (var m in measurements)
+        {
+            double serverMs = sessionDurationMs;
+            if (!string.IsNullOrWhiteSpace(m.TraceId))
+            {
+                var traceEvents = events.Where(e => string.Equals(e.TraceId, m.TraceId, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (traceEvents.Count > 0)
+                {
+                    var minT = traceEvents.Min(e => e.StartUtcTicks);
+                    var maxT = traceEvents.Max(e => e.StartUtcTicks + (long)(e.DurationMs * TimeSpan.TicksPerMillisecond));
+                    serverMs = Math.Round(Math.Max(0, (maxT - minT) / (double)TimeSpan.TicksPerMillisecond), 3);
+                }
+            }
+
+            list.Add(new BrowserCorrelationEntry
+            {
+                Scenario = m.Scenario,
+                Url = m.Url,
+                TraceId = m.TraceId,
+                BrowserActionToPaintMs = Math.Round(m.ActionToPaintMs, 3),
+                FirstContentfulPaintMs = m.FirstContentfulPaintMs,
+                LargestContentfulPaintMs = m.LargestContentfulPaintMs,
+                ServerMeasuredMs = serverMs,
+                ClientAndNetworkDeltaMs = Math.Round(Math.Max(0, m.ActionToPaintMs - serverMs), 3)
+            });
+        }
+
+        return list;
     }
 
     public QueryResult Query(

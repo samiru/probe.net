@@ -1,4 +1,5 @@
 using Probe.Core.Collector;
+using Probe.Core.Diagnostics;
 using Probe.Core.Telemetry;
 
 namespace Probe.Analysis;
@@ -15,9 +16,44 @@ public sealed class AnalysisReport
     public List<ScenarioMarker> Markers { get; set; } = [];
     public List<DistributedTraceSummary> DistributedTraces { get; set; } = [];
     public BlazorDiagnosticsReport? BlazorDiagnostics { get; set; }
+    public RuntimeDiagnosticsSummary? RuntimeDiagnostics { get; set; }
+    public List<BrowserCorrelationEntry> BrowserCorrelations { get; set; } = [];
     public SessionQuality Quality { get; set; } = new();
     public string MeasurementNote { get; set; } =
         "Durations represent observed wall-clock elapsed time. Exclusive/unexplained elapsed time is calculated via union of direct child intervals and is not CPU time.";
+}
+
+public sealed class RuntimeDiagnosticsSummary
+{
+    public int SampleCount { get; set; }
+    public double? PeakCpuPercent { get; set; }
+    public double? MeanCpuPercent { get; set; }
+    public double? PeakWorkingSetMb { get; set; }
+    public double? PeakGcHeapMb { get; set; }
+    public long Gen0Delta { get; set; }
+    public long Gen1Delta { get; set; }
+    public long Gen2Delta { get; set; }
+    public long PeakAllocationRateBytes { get; set; }
+    public long LockContentionDelta { get; set; }
+    public long PeakThreadPoolThreads { get; set; }
+    public long PeakThreadPoolQueueLength { get; set; }
+    public long RuntimeExceptionCount { get; set; }
+    public string ObservationNote { get; set; } =
+        "Runtime diagnostics reflect observed System.Runtime EventCounter / GC / ThreadPool counters; causal attribution to specific spans requires correlation with call-tree timings.";
+}
+
+public sealed class BrowserCorrelationEntry
+{
+    public string Scenario { get; set; } = string.Empty;
+    public string? Url { get; set; }
+    public string? TraceId { get; set; }
+    public double BrowserActionToPaintMs { get; set; }
+    public double? FirstContentfulPaintMs { get; set; }
+    public double? LargestContentfulPaintMs { get; set; }
+    public double ServerMeasuredMs { get; set; }
+    public double ClientAndNetworkDeltaMs { get; set; }
+    public string BoundaryNote { get; set; } =
+        "ClientAndNetworkDeltaMs is BrowserActionToPaintMs minus ServerMeasuredMs and includes network latency, serialization, SignalR/DOM diffing, and browser layout/paint.";
 }
 
 public sealed class DistributedTraceSummary

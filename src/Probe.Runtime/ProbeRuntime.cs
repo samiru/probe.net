@@ -46,6 +46,7 @@ public static class ProbeRuntime
     private static Channel<ProbeEventRecord>? _channel;
     private static Thread? _writerThread;
     private static ProbeIpcClient? _ipcClient;
+    private static ProbeDiagnosticsListener? _diagnosticsListener;
     private static Action<ProbeEventRecord>? _inMemorySink;
     private static bool _hooksRegistered;
 
@@ -335,6 +336,20 @@ public static class ProbeRuntime
             _ipcClient = new ProbeIpcClient(_collectorPipeName, _manifestPath, _processId, _startedUtc, capacity);
         }
 
+        if (options.CaptureRuntimeDiagnostics)
+        {
+            var diagPath = options.DiagnosticsOutputPath;
+            if (string.IsNullOrWhiteSpace(diagPath) && !string.IsNullOrWhiteSpace(_outputPath))
+            {
+                var dir = Path.GetDirectoryName(_outputPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    diagPath = Path.Combine(dir, $"diagnostics-{_processId}.jsonl");
+                }
+            }
+            _diagnosticsListener = new ProbeDiagnosticsListener(_sessionId, _processId, diagPath, _ipcClient);
+        }
+
         if (string.IsNullOrWhiteSpace(_outputPath) && _inMemorySink is null && _ipcClient is null)
         {
             _channel = null;
@@ -370,9 +385,13 @@ public static class ProbeRuntime
         var channel = _channel;
         var writerThread = _writerThread;
         var ipcClient = _ipcClient;
+        var diagListener = _diagnosticsListener;
         _channel = null;
         _writerThread = null;
         _ipcClient = null;
+        _diagnosticsListener = null;
+
+        try { diagListener?.Dispose(); } catch { }
 
         try
         {
@@ -564,6 +583,14 @@ public static class ProbeRuntime
                 var maxIterMs = Math.Max(0L, record.MaxIterationTicks.Value) * 1000.0 / freq;
                 json.WriteNumber("maxIterationMs", Math.Round(maxIterMs, 6));
             }
+            if (record.ObservedValue.HasValue)
+            {
+                json.WriteNumber("observedValue", record.ObservedValue.Value);
+            }
+            if (record.ObservedValueKind is not null)
+            {
+                json.WriteString("observedValueKind", record.ObservedValueKind);
+            }
             json.WriteEndObject();
         }
 
@@ -649,6 +676,8 @@ public static class ProbeRuntime
         var captureExceptions = ParseBoolEnv("PROBE_CAPTURE_EXCEPTIONS", defaultValue: true);
         var captureThreadId = ParseBoolEnv("PROBE_CAPTURE_THREAD_ID", defaultValue: true);
         var enableActivityPropagation = ParseBoolEnv("PROBE_ACTIVITY_PROPAGATION", defaultValue: true);
+        var captureDiagnostics = ParseBoolEnv("PROBE_CAPTURE_DIAGNOSTICS", defaultValue: false);
+        var diagOutputPath = Environment.GetEnvironmentVariable("PROBE_DIAGNOSTICS_PATH");
 
         var disabledList = SplitCsvEnv("PROBE_DISABLED_PROBES");
         var enabledOnlyList = SplitCsvEnv("PROBE_ENABLED_PROBES");
@@ -658,6 +687,7 @@ public static class ProbeRuntime
             SessionId = sessionId,
             OutputPath = outputPath,
             StatsPath = statsPath,
+            DiagnosticsOutputPath = diagOutputPath,
             CollectorPipeName = collectorPipe,
             ManifestPath = manifestPath,
             Enabled = enabled,
@@ -665,6 +695,7 @@ public static class ProbeRuntime
             CaptureExceptions = captureExceptions,
             CaptureThreadId = captureThreadId,
             EnableActivityPropagation = enableActivityPropagation,
+            CaptureRuntimeDiagnostics = captureDiagnostics,
             InitiallyDisabledProbes = disabledList,
             InitiallyEnabledProbesOnly = enabledOnlyList
         };

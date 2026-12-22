@@ -138,6 +138,7 @@ public sealed class CompositeProbeRewriter : CSharpSyntaxRewriter
         var hasFineGrained = spec.RequestedKinds.Keys.Any(k => !k.Equals(ProbeKindNames.Method, StringComparison.OrdinalIgnoreCase));
         var wantsMethod = spec.WantsKind(ProbeKindNames.Method);
         var wantsCounter = spec.WantsKind(ProbeKindNames.Counter);
+        var wantsValue = spec.WantsKind(ProbeKindNames.Value);
 
         BlockSyntax? workingBody = node.Body;
         var convertedFromExpressionBody = false;
@@ -194,6 +195,17 @@ public sealed class CompositeProbeRewriter : CSharpSyntaxRewriter
         else
         {
             return base.VisitMethodDeclaration(node);
+        }
+
+        // Handle opt-in safe value probes on method parameters (strictly safe metadata:
+        // numeric values, booleans, string?.Length, array/ICollection Count, null checks — never enumerates IEnumerable)
+        if (wantsValue)
+        {
+            var valueStmts = BuildSafeParameterValueProbes(spec, originalBodyStartLine);
+            if (valueStmts.Count > 0)
+            {
+                workingBody = workingBody.WithStatements(workingBody.Statements.InsertRange(0, valueStmts));
+            }
         }
 
         // Handle method-entry counter probe (when counter has no explicit line range)
@@ -1086,6 +1098,84 @@ public sealed class CompositeProbeRewriter : CSharpSyntaxRewriter
             .WithTryKeyword(SyntaxFactory.Token(SyntaxKind.TryKeyword)
                 .WithLeadingTrivia(SyntaxFactory.Whitespace("    "))
                 .WithTrailingTrivia(SyntaxFactory.CarriageReturnLineFeed));
+    }
+
+    private List<StatementSyntax> BuildSafeParameterValueProbes(MethodInstrumentationSpec spec, int line)
+    {
+        var statements = new List<StatementSyntax>();
+        foreach (var param in spec.Symbol.Parameters)
+        {
+            if (param.RefKind is RefKind.Out or RefKind.Ref || param.Type.IsRefLikeType)
+            {
+                continue;
+            }
+
+            var name = param.Name;
+            string? valueKind = null;
+            string? exprText = null;
+
+            switch (param.Type.SpecialType)
+            {
+                case SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Int16 or SpecialType.System_Byte:
+                    valueKind = "numeric";
+                    exprText = $"(long){name}";
+                    break;
+                case SpecialType.System_Boolean:
+                    valueKind = "boolean";
+                    exprText = $"{name} ? 1L : 0L";
+                    break;
+                case SpecialType.System_String:
+                    valueKind = "string_length";
+                    exprText = $"{name} is null ? -1L : (long){name}.Length";
+                    break;
+                default:
+                    if (param.Type is IArrayTypeSymbol)
+                    {
+                        valueKind = "array_length";
+                        exprText = $"{name} is null ? -1L : (long){name}.Length";
+                    }
+                    else if (ImplementsCountCollection(param.Type))
+                    {
+                        valueKind = "collection_count";
+                        exprText = $"{name} is null ? -1L : (long){name}.Count";
+                    }
+                    else if (param.Type.IsReferenceType)
+                    {
+                        valueKind = "null_check";
+                        exprText = $"{name} is not null ? 1L : 0L";
+                    }
+                    break;
+            }
+
+            if (valueKind is not null && exprText is not null)
+            {
+                var meta = RegisterProbe(spec, ProbeKindNames.Value, line, line,
+                    $"{spec.ShortTypeName}.{spec.Symbol.Name} [value {name}:{valueKind} @L{line}]",
+                    $"{name}:{valueKind}");
+                InsertedProbeCount++;
+                var escapedId = SymbolDisplay.FormatLiteral(meta.ProbeId, quote: true);
+                var escapedKind = SymbolDisplay.FormatLiteral(valueKind, quote: true);
+                statements.Add(SyntaxFactory.ParseStatement(
+                    $"    global::Probe.Runtime.ProbeScope.RecordValue({escapedId}, {escapedKind}, {exprText});\r\n"));
+            }
+        }
+
+        return statements;
+    }
+
+    private static bool ImplementsCountCollection(ITypeSymbol type)
+    {
+        if (type is not INamedTypeSymbol named) return false;
+        // Strictly check ICollection / IReadOnlyCollection<T> — NEVER enumerate IEnumerable!
+        if (IsCountCollectionInterface(named)) return true;
+        return named.AllInterfaces.Any(IsCountCollectionInterface);
+    }
+
+    private static bool IsCountCollectionInterface(INamedTypeSymbol iface)
+    {
+        var ns = iface.ContainingNamespace?.ToDisplayString();
+        return (ns == "System.Collections" && iface.Name == "ICollection") ||
+               (ns == "System.Collections.Generic" && iface.Name is "ICollection" or "IReadOnlyCollection");
     }
 
     private ProbeMetadata RegisterProbe(

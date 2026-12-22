@@ -28,6 +28,8 @@ public sealed class ProbeEvent
     public string? ExceptionType { get; set; }
     public long? IterationCount { get; set; }
     public double? MaxIterationMs { get; set; }
+    public long? ObservedValue { get; set; }
+    public string? ObservedValueKind { get; set; }
 }
 
 public sealed class RuntimeProcessStats
