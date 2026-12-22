@@ -29,3 +29,14 @@
   - Acceptance: Executed in Release mode across all 6 scenarios (uninstrumented, globally disabled, selectively disabled, enabled without/with W3C `Activity`, 64-worker concurrent async); real measured numbers published in `docs/benchmarks.md` and `README.md`.
 - [x] **T5.6 Razor `.g.cs` & Hot Reload technical investigation**
   - Acceptance: Findings, constraints, and recommended strategies documented in `docs/razor-and-hot-reload.md`.
+
+## Phase 6 — Correctness & Safe Workspace Handling (Complete)
+
+- [x] **P0 Protect workspaces before any destructive operation**
+  - Acceptance: Shared `WorkspacePathPolicy`, canonical-path-bound ownership markers (`.probe-workspace.json` / `.probe-session.json`), compute `copyRoot` before any write/delete, stage-and-swap rebuilds, preview-only bare `probe clean`, skip unowned siblings on bulk cleanup, nonzero JSON refusal errors, covered by `WorkspacePathPolicyTests` & `WorkspaceSafetyIntegrationTests`.
+- [x] **P1 Make browser-to-server correlation honest**
+  - Acceptance: `BrowserCorrelationStatus`, `StatusReason`, nullable `ServerSpanEnvelopeMs` & `ResidualMs` (explicit `null` in JSON, `unknown` in CLI/Markdown), never falls back to full session duration, never clamps negative residual to zero, covered by `BrowserCorrelationTests` & `Phase5EcosystemTests`.
+- [x] **P1 Preserve C# semantics across source rewrites**
+  - Acceptance: Reproduced `@event` escaped keyword failure before fixing; preserved identifier tokens via Roslyn syntax construction and escaped keyword parameters in value probes; full differential test matrix (original vs. disabled vs. enabled) in `DifferentialRewriterTests`.
+- [x] **P2 Validate agent-led Blazor investigation & Release overhead**
+  - Acceptance: `Phase6BlazorVerificationTests` runs coarse -> fine drill-down strictly via MCP with independent timer, `#line` verification, and uncommitted change preservation; Release benchmarks in `tests/Probe.Benchmarks` report samples, median, P95, allocations, dropped events, and tight-loop overhead.

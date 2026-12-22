@@ -67,7 +67,9 @@ probe timeline --session latest --limit 200 --json
 probe compare --baseline <session-1> --current <session-2> --json
 probe query --session latest --method "*GetDiscount*" --json
 probe export --session latest --format markdown [--output report.md]
-probe clean [--workspace <dir>] [--session <name>] [--sessions] [--all] --json
+# Bare `probe clean` previews owned workspaces/sessions without deleting anything.
+# Explicit targets require verified Probe.NET ownership markers; bulk cleanup skips unowned siblings.
+probe clean [--workspace <dir>] [--session <id>] [--all-workspaces] [--sessions] [--all] --json
 ```
 
 ## Environment Variables

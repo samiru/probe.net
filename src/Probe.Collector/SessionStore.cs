@@ -4,6 +4,7 @@ using Probe.Core.Collector;
 using Probe.Core.Diagnostics;
 using Probe.Core.Json;
 using Probe.Core.Manifest;
+using Probe.Core.Safety;
 using Probe.Core.Telemetry;
 
 namespace Probe.Collector;
@@ -49,9 +50,28 @@ public sealed class SessionStore
     {
         var timestamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff");
         var safeName = string.IsNullOrWhiteSpace(planSession) ? "session" : planSession.Trim();
+        var idCheck = WorkspacePathPolicy.Default.ValidateSessionIdentifier(safeName);
+        if (!idCheck.IsAllowed)
+        {
+            throw new WorkspaceSafetyException(idCheck.ReasonCode!, idCheck.Reason!);
+        }
+
         var sessionId = $"{safeName}-{timestamp}";
-        var dir = GetSessionDirectory(sessionId);
+        var dir = WorkspacePathPolicy.Default.NormalizePath(GetSessionDirectory(sessionId));
         Directory.CreateDirectory(dir);
+
+        var marker = new WorkspaceOwnershipMarker
+        {
+            Kind = WorkspaceOwnershipMarker.SessionKind,
+            SchemaVersion = 1,
+            Id = Guid.NewGuid().ToString("N"),
+            Session = sessionId,
+            CanonicalPath = dir,
+            CreatedUtc = DateTime.UtcNow
+        };
+        File.WriteAllText(
+            Path.Combine(dir, WorkspaceOwnershipMarker.SessionFileName),
+            JsonSerializer.Serialize(marker, ProbeJson.Pretty));
 
         var destManifestPath = Path.Combine(dir, "manifest.json");
         if (!string.IsNullOrWhiteSpace(manifestPath) && File.Exists(manifestPath))
@@ -315,22 +335,36 @@ public sealed class SessionStore
         return measurements.Count;
     }
 
-    public int CleanAllSessions()
+    public (int RemovedCount, List<string> SkippedUnowned) CleanOwnedSessions(IEnumerable<string>? protectedRoots = null)
     {
+        var skipped = new List<string>();
         if (!Directory.Exists(_sessionsRoot))
         {
-            return 0;
+            return (0, skipped);
         }
+
+        var policy = WorkspacePathPolicy.Default;
+        var roots = new List<string> { _sessionsRoot };
+        if (protectedRoots is not null) roots.AddRange(protectedRoots);
 
         var count = 0;
         foreach (var dir in Directory.EnumerateDirectories(_sessionsRoot))
         {
+            var check = policy.ValidateForSessionDeletion(dir, roots);
+            if (!check.IsAllowed)
+            {
+                skipped.Add(dir);
+                continue;
+            }
+
             Directory.Delete(dir, recursive: true);
             count++;
         }
 
-        return count;
+        return (count, skipped);
     }
+
+    public int CleanAllSessions() => CleanOwnedSessions().RemovedCount;
 
     private static string ReadSharedText(string path)
     {

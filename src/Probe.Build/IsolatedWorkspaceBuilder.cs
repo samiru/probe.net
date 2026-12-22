@@ -4,6 +4,7 @@ using System.Xml.Linq;
 using Probe.Core.Json;
 using Probe.Core.Manifest;
 using Probe.Core.Planning;
+using Probe.Core.Safety;
 using Probe.Roslyn;
 
 namespace Probe.Build;
@@ -94,9 +95,16 @@ public sealed class IsolatedWorkspaceBuilder
             throw new InvalidOperationException("Invalid instrumentation plan: " + string.Join("; ", validation.Errors));
         }
 
+        var policy = WorkspacePathPolicy.Default;
+        var sessionCheck = policy.ValidateSessionIdentifier(plan.Session);
+        if (!sessionCheck.IsAllowed)
+        {
+            throw new WorkspaceSafetyException(sessionCheck.ReasonCode!, sessionCheck.Reason!);
+        }
+
         var planSha = ChecksumUtility.ComputeSha256(planText);
         var solutionPath = RoslynInstrumentationEngine.ResolveSolutionPath(plan.Solution, planDir);
-        var originalRootDir = Path.GetDirectoryName(solutionPath)
+        _ = Path.GetDirectoryName(solutionPath)
             ?? throw new InvalidOperationException($"Cannot determine directory of '{solutionPath}'.");
 
         var engine = new RoslynInstrumentationEngine();
@@ -119,110 +127,180 @@ public sealed class IsolatedWorkspaceBuilder
             return new InstrumentWorkspaceResult(failedState, rewriteResult.Manifest, rewriteResult.Warnings, rewriteResult.CompilationErrors);
         }
 
-        var targetWorkspace = string.IsNullOrWhiteSpace(workspacePath)
-            ? Path.Combine(ProbePaths.GetWorkspacesRoot(), plan.Session)
-            : Path.GetFullPath(workspacePath);
-
-        if (Directory.Exists(targetWorkspace))
-        {
-            Directory.Delete(targetWorkspace, recursive: true);
-        }
-
-        Directory.CreateDirectory(targetWorkspace);
-
-        // Compute common root covering originalRootDir and all referenced projects/source files
+        // 1. Compute full source copy root BEFORE touching any destination directory!
         var allPaths = new List<string> { solutionPath };
         allPaths.AddRange(rewriteResult.RewrittenDocuments.Select(d => d.ProjectFilePath).Where(p => !string.IsNullOrWhiteSpace(p)));
         allPaths.AddRange(rewriteResult.RewrittenDocuments.Select(d => d.OriginalFilePath).Where(p => !string.IsNullOrWhiteSpace(p)));
         var copyRoot = FindCommonDirectory(allPaths);
 
-        var isolatedSrcRoot = Path.Combine(targetWorkspace, "src");
-        CopyDirectoryFiltered(copyRoot, isolatedSrcRoot);
-
-        // Copy ancestor build configuration files (Directory.Build.props, etc.) into targetWorkspace root
-        CopyAncestorBuildFiles(copyRoot, targetWorkspace);
-
-        // Copy Probe.Runtime assembly into isolated workspace
-        var runtimeDir = Path.Combine(targetWorkspace, "_probe_runtime");
-        Directory.CreateDirectory(runtimeDir);
-        var runtimeSourceDll = typeof(Probe.Runtime.ProbeScope).Assembly.Location;
-        var runtimeTargetDll = Path.Combine(runtimeDir, Path.GetFileName(runtimeSourceDll));
-        File.Copy(runtimeSourceDll, runtimeTargetDll, overwrite: true);
-
-        var runtimeSourcePdb = Path.ChangeExtension(runtimeSourceDll, ".pdb");
-        if (File.Exists(runtimeSourcePdb))
+        // 2. Resolve target workspace path and validate against safety & ownership policy BEFORE any write/delete!
+        var managedRoots = new[]
         {
-            File.Copy(runtimeSourcePdb, Path.Combine(runtimeDir, Path.GetFileName(runtimeSourcePdb)), overwrite: true);
-        }
-
-        // Write rewritten source files into isolated workspace
-        var instrumentedProjectPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var instrumentedProjectNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var doc in rewriteResult.RewrittenDocuments)
-        {
-            if (string.IsNullOrWhiteSpace(doc.OriginalFilePath))
-            {
-                continue;
-            }
-
-            var relSource = Path.GetRelativePath(copyRoot, doc.OriginalFilePath);
-            var targetFile = Path.Combine(isolatedSrcRoot, relSource);
-            var targetDir = Path.GetDirectoryName(targetFile);
-            if (!string.IsNullOrEmpty(targetDir))
-            {
-                Directory.CreateDirectory(targetDir);
-            }
-
-            await File.WriteAllTextAsync(targetFile, doc.RewrittenSourceText, cancellationToken).ConfigureAwait(false);
-
-            if (!string.IsNullOrWhiteSpace(doc.ProjectFilePath))
-            {
-                var relProj = Path.GetRelativePath(copyRoot, doc.ProjectFilePath);
-                instrumentedProjectPaths.Add(Path.Combine(isolatedSrcRoot, relProj));
-                instrumentedProjectNames.Add(doc.ProjectName);
-            }
-        }
-
-        // Inject Probe.Runtime reference into each instrumented project
-        foreach (var projPath in instrumentedProjectPaths)
-        {
-            if (File.Exists(projPath))
-            {
-                InjectProbeRuntimeReference(projPath, runtimeTargetDll);
-            }
-        }
-
-        var isolatedSolutionPath = Path.Combine(isolatedSrcRoot, Path.GetRelativePath(copyRoot, solutionPath));
-        var manifestPath = Path.Combine(targetWorkspace, "probe-manifest.json");
-        var copiedPlanPath = Path.Combine(targetWorkspace, "plan.json");
-        var statePath = Path.Combine(targetWorkspace, "workspace-state.json");
-
-        await File.WriteAllTextAsync(
-            manifestPath,
-            JsonSerializer.Serialize(rewriteResult.Manifest, ProbeJson.Pretty),
-            cancellationToken).ConfigureAwait(false);
-        await File.WriteAllTextAsync(copiedPlanPath, planText, cancellationToken).ConfigureAwait(false);
-
-        var state = new WorkspaceState
-        {
-            Session = plan.Session,
-            WorkspacePath = targetWorkspace,
-            OriginalSolutionPath = solutionPath,
-            IsolatedSolutionPath = isolatedSolutionPath,
-            ManifestPath = manifestPath,
-            PlanPath = fullPlanPath,
-            PlanSha256 = planSha,
-            InstrumentedUtc = DateTime.UtcNow,
-            InstrumentedProjects = instrumentedProjectNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList()
+            ProbePaths.GetDataRoot(),
+            ProbePaths.GetWorkspacesRoot(),
+            ProbePaths.GetSessionsRoot()
         };
 
-        await File.WriteAllTextAsync(
-            statePath,
-            JsonSerializer.Serialize(state, ProbeJson.Pretty),
-            cancellationToken).ConfigureAwait(false);
+        var targetWorkspace = string.IsNullOrWhiteSpace(workspacePath)
+            ? Path.Combine(ProbePaths.GetWorkspacesRoot(), plan.Session)
+            : policy.NormalizePath(workspacePath);
 
-        return new InstrumentWorkspaceResult(state, rewriteResult.Manifest, rewriteResult.Warnings, []);
+        var destValidation = policy.ValidateForWorkspaceCreation(targetWorkspace, copyRoot, managedRoots);
+        if (!destValidation.IsAllowed)
+        {
+            throw new WorkspaceSafetyException(destValidation.ReasonCode!, destValidation.Reason!);
+        }
+
+        var targetParent = Path.GetDirectoryName(targetWorkspace)
+            ?? throw new WorkspaceSafetyException("InvalidPath", $"Cannot determine parent directory of '{targetWorkspace}'.");
+        Directory.CreateDirectory(targetParent);
+
+        // 3. Stage the replacement in a fresh sibling directory so a failed preparation retains
+        //    the previous usable workspace intact.
+        var stagingWorkspace = Path.Combine(targetParent, $".probe-staging-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(stagingWorkspace);
+
+        try
+        {
+            var isolatedSrcRoot = Path.Combine(stagingWorkspace, "src");
+            CopyDirectoryFiltered(copyRoot, isolatedSrcRoot);
+
+            // Copy ancestor build configuration files (Directory.Build.props, etc.) into stagingWorkspace root
+            CopyAncestorBuildFiles(copyRoot, stagingWorkspace);
+
+            // Copy Probe.Runtime assembly into staging workspace
+            var runtimeDir = Path.Combine(stagingWorkspace, "_probe_runtime");
+            Directory.CreateDirectory(runtimeDir);
+            var runtimeSourceDll = typeof(Probe.Runtime.ProbeScope).Assembly.Location;
+            var runtimeTargetDll = Path.Combine(runtimeDir, Path.GetFileName(runtimeSourceDll));
+            File.Copy(runtimeSourceDll, runtimeTargetDll, overwrite: true);
+
+            var runtimeSourcePdb = Path.ChangeExtension(runtimeSourceDll, ".pdb");
+            if (File.Exists(runtimeSourcePdb))
+            {
+                File.Copy(runtimeSourcePdb, Path.Combine(runtimeDir, Path.GetFileName(runtimeSourcePdb)), overwrite: true);
+            }
+
+            // Write rewritten source files into staging workspace
+            var instrumentedProjectPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var instrumentedProjectNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var doc in rewriteResult.RewrittenDocuments)
+            {
+                if (string.IsNullOrWhiteSpace(doc.OriginalFilePath))
+                {
+                    continue;
+                }
+
+                var relSource = Path.GetRelativePath(copyRoot, doc.OriginalFilePath);
+                var targetFile = Path.Combine(isolatedSrcRoot, relSource);
+                var targetDir = Path.GetDirectoryName(targetFile);
+                if (!string.IsNullOrEmpty(targetDir))
+                {
+                    Directory.CreateDirectory(targetDir);
+                }
+
+                await File.WriteAllTextAsync(targetFile, doc.RewrittenSourceText, cancellationToken).ConfigureAwait(false);
+
+                if (!string.IsNullOrWhiteSpace(doc.ProjectFilePath))
+                {
+                    var relProj = Path.GetRelativePath(copyRoot, doc.ProjectFilePath);
+                    instrumentedProjectPaths.Add(Path.Combine(isolatedSrcRoot, relProj));
+                    instrumentedProjectNames.Add(doc.ProjectName);
+                }
+            }
+
+            // Inject Probe.Runtime reference into each instrumented project (uses relative HintPath so moving staging->target stays valid!)
+            foreach (var projPath in instrumentedProjectPaths)
+            {
+                if (File.Exists(projPath))
+                {
+                    InjectProbeRuntimeReference(projPath, runtimeTargetDll);
+                }
+            }
+
+            // Record final target paths (post-swap) in manifest, ownership marker, and workspace-state.json
+            var finalIsolatedSrcRoot = Path.Combine(targetWorkspace, "src");
+            var isolatedSolutionPath = Path.Combine(finalIsolatedSrcRoot, Path.GetRelativePath(copyRoot, solutionPath));
+            var finalManifestPath = Path.Combine(targetWorkspace, "probe-manifest.json");
+
+            await File.WriteAllTextAsync(
+                Path.Combine(stagingWorkspace, "probe-manifest.json"),
+                JsonSerializer.Serialize(rewriteResult.Manifest, ProbeJson.Pretty),
+                cancellationToken).ConfigureAwait(false);
+            await File.WriteAllTextAsync(Path.Combine(stagingWorkspace, "plan.json"), planText, cancellationToken).ConfigureAwait(false);
+
+            var state = new WorkspaceState
+            {
+                Session = plan.Session,
+                WorkspacePath = targetWorkspace,
+                OriginalSolutionPath = solutionPath,
+                IsolatedSolutionPath = isolatedSolutionPath,
+                ManifestPath = finalManifestPath,
+                PlanPath = fullPlanPath,
+                PlanSha256 = planSha,
+                InstrumentedUtc = DateTime.UtcNow,
+                InstrumentedProjects = instrumentedProjectNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList()
+            };
+
+            await File.WriteAllTextAsync(
+                Path.Combine(stagingWorkspace, "workspace-state.json"),
+                JsonSerializer.Serialize(state, ProbeJson.Pretty),
+                cancellationToken).ConfigureAwait(false);
+
+            var ownershipMarker = new WorkspaceOwnershipMarker
+            {
+                Kind = WorkspaceOwnershipMarker.WorkspaceKind,
+                SchemaVersion = 1,
+                Id = Guid.NewGuid().ToString("N"),
+                Session = plan.Session,
+                CanonicalPath = targetWorkspace,
+                CreatedUtc = DateTime.UtcNow,
+                OriginalSolutionPath = solutionPath
+            };
+
+            await File.WriteAllTextAsync(
+                Path.Combine(stagingWorkspace, WorkspaceOwnershipMarker.WorkspaceFileName),
+                JsonSerializer.Serialize(ownershipMarker, ProbeJson.Pretty),
+                cancellationToken).ConfigureAwait(false);
+
+            // 4. Atomic-style swap: move existing owned workspace to temporary backup, move staging to target, delete backup.
+            string? backupWorkspace = null;
+            if (Directory.Exists(targetWorkspace))
+            {
+                backupWorkspace = Path.Combine(targetParent, $".probe-backup-{Guid.NewGuid():N}");
+                Directory.Move(targetWorkspace, backupWorkspace);
+            }
+
+            try
+            {
+                Directory.Move(stagingWorkspace, targetWorkspace);
+            }
+            catch
+            {
+                // Restore previous workspace on swap failure
+                if (backupWorkspace is not null && Directory.Exists(backupWorkspace) && !Directory.Exists(targetWorkspace))
+                {
+                    try { Directory.Move(backupWorkspace, targetWorkspace); } catch { }
+                }
+                throw;
+            }
+
+            if (backupWorkspace is not null && Directory.Exists(backupWorkspace))
+            {
+                try { Directory.Delete(backupWorkspace, recursive: true); } catch { }
+            }
+
+            return new InstrumentWorkspaceResult(state, rewriteResult.Manifest, rewriteResult.Warnings, []);
+        }
+        catch
+        {
+            if (Directory.Exists(stagingWorkspace))
+            {
+                try { Directory.Delete(stagingWorkspace, recursive: true); } catch { }
+            }
+            throw;
+        }
     }
 
     public static WorkspaceState LoadWorkspaceState(string workspacePath)

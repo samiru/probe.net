@@ -118,27 +118,45 @@ public sealed class Phase5EcosystemTests
 
             var sessionId = JsonDocument.Parse(runOut).RootElement.GetProperty("sessionId").GetString()!;
 
-            // Import Playwright browser paint measurement
+            // Read an actual traceId from the recorded session to test honest matched correlation
+            var sessionStore = new Probe.Collector.SessionStore(Path.Combine(tempRoot, "sessions"));
+            var recordedTraceId = sessionStore.LoadSession(sessionId).Events.First().TraceId;
+
+            // Import BOTH a matched Playwright measurement AND an unmatched measurement (no traceId)
             var pwFile = Path.Combine(tempRoot, "playwright-run.json");
             var now = DateTime.UtcNow;
-            var measurement = new BrowserPaintMeasurement
+            var measurements = new List<BrowserPaintMeasurement>
             {
-                Scenario = "Load customer dashboard",
-                Url = "https://localhost:5001/events/42",
-                ActionStartUtc = now.AddMilliseconds(-620),
-                PaintCompleteUtc = now,
-                ActionToPaintMs = 620.0,
-                FirstContentfulPaintMs = 180.0,
-                LargestContentfulPaintMs = 620.0,
-                BrowserName = "chromium"
+                new()
+                {
+                    Scenario = "Load customer dashboard",
+                    Url = "https://localhost:5001/events/42",
+                    TraceId = recordedTraceId,
+                    ActionStartUtc = now.AddMilliseconds(-2000),
+                    PaintCompleteUtc = now,
+                    ActionToPaintMs = 2000.0,
+                    FirstContentfulPaintMs = 180.0,
+                    LargestContentfulPaintMs = 2000.0,
+                    BrowserName = "chromium"
+                },
+                new()
+                {
+                    Scenario = "Untraced client click",
+                    Url = "https://localhost:5001/events/42",
+                    TraceId = null,
+                    ActionStartUtc = now.AddMilliseconds(-250),
+                    PaintCompleteUtc = now,
+                    ActionToPaintMs = 250.0,
+                    BrowserName = "chromium"
+                }
             };
-            await File.WriteAllTextAsync(pwFile, JsonSerializer.Serialize(measurement, ProbeJson.Pretty));
+            await File.WriteAllTextAsync(pwFile, JsonSerializer.Serialize(measurements, ProbeJson.Pretty));
 
             var (pwCode, pwOut, pwErr) = await RunCliAsync("playwright", "import", pwFile, "--session", sessionId, "--json");
             Assert.True(pwCode == ExitCodes.Success, pwErr);
-            Assert.Equal(1, JsonDocument.Parse(pwOut).RootElement.GetProperty("importedCount").GetInt32());
+            Assert.Equal(2, JsonDocument.Parse(pwOut).RootElement.GetProperty("importedCount").GetInt32());
 
-            // Analyze session and verify BOTH runtimeDiagnostics AND browserCorrelations!
+            // Analyze session and verify BOTH runtimeDiagnostics AND honest browserCorrelations!
             var (anCode, anOut, anErr) = await RunCliAsync("analyze", "--session", sessionId, "--json");
             Assert.True(anCode == ExitCodes.Success, anErr);
 
@@ -152,10 +170,18 @@ public sealed class Phase5EcosystemTests
             Assert.True(rtDiag.GetProperty("peakThreadPoolThreads").GetInt64() >= 1);
 
             var browserCorrs = root.GetProperty("browserCorrelations").EnumerateArray().ToList();
-            var corr = Assert.Single(browserCorrs);
-            Assert.Equal(620.0, corr.GetProperty("browserActionToPaintMs").GetDouble());
-            Assert.True(corr.GetProperty("serverMeasuredMs").GetDouble() > 100);
-            Assert.True(corr.GetProperty("clientAndNetworkDeltaMs").GetDouble() >= 0);
+            Assert.Equal(2, browserCorrs.Count);
+
+            var matched = Assert.Single(browserCorrs, b => b.GetProperty("scenario").GetString() == "Load customer dashboard");
+            Assert.Equal("matched", matched.GetProperty("status").GetString());
+            Assert.Equal(2000.0, matched.GetProperty("browserActionToPaintMs").GetDouble());
+            Assert.True(matched.GetProperty("serverSpanEnvelopeMs").GetDouble() > 100);
+            Assert.True(matched.GetProperty("residualMs").GetDouble() >= 0);
+
+            var missing = Assert.Single(browserCorrs, b => b.GetProperty("scenario").GetString() == "Untraced client click");
+            Assert.Equal("missingTraceId", missing.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, missing.GetProperty("serverSpanEnvelopeMs").ValueKind);
+            Assert.Equal(JsonValueKind.Null, missing.GetProperty("residualMs").ValueKind);
 
             // Verify Playwright markers appear in timeline
             var (tlCode, tlOut, _) = await RunCliAsync("timeline", "--session", sessionId, "--json");

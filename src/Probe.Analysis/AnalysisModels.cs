@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Probe.Core.Collector;
 using Probe.Core.Diagnostics;
 using Probe.Core.Telemetry;
@@ -42,18 +43,31 @@ public sealed class RuntimeDiagnosticsSummary
         "Runtime diagnostics reflect observed System.Runtime EventCounter / GC / ThreadPool counters; causal attribution to specific spans requires correlation with call-tree timings.";
 }
 
+public enum BrowserCorrelationStatus
+{
+    Matched,
+    MissingTraceId,
+    UnmatchedTraceId,
+    InconsistentWindow
+}
+
 public sealed class BrowserCorrelationEntry
 {
     public string Scenario { get; set; } = string.Empty;
     public string? Url { get; set; }
     public string? TraceId { get; set; }
+    public BrowserCorrelationStatus Status { get; set; }
+    public string StatusReason { get; set; } = string.Empty;
+    public int MatchedSpanCount { get; set; }
     public double BrowserActionToPaintMs { get; set; }
     public double? FirstContentfulPaintMs { get; set; }
     public double? LargestContentfulPaintMs { get; set; }
-    public double ServerMeasuredMs { get; set; }
-    public double ClientAndNetworkDeltaMs { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public double? ServerSpanEnvelopeMs { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public double? ResidualMs { get; set; }
     public string BoundaryNote { get; set; } =
-        "ClientAndNetworkDeltaMs is BrowserActionToPaintMs minus ServerMeasuredMs and includes network latency, serialization, SignalR/DOM diffing, and browser layout/paint.";
+        "ServerSpanEnvelopeMs is the earliest-start to latest-end envelope of spans matching traceId (overlapping spans counted once; may include internal gaps). ResidualMs (when non-null) is BrowserActionToPaintMs minus ServerSpanEnvelopeMs and can include network transit, scheduling, unobserved server work, and browser layout/paint.";
 }
 
 public sealed class DistributedTraceSummary

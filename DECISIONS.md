@@ -97,3 +97,14 @@
   - When `EnableActivityPropagation` is active, `ProbeScope.Enter` starts a W3C `Activity` (via `ActivitySource` if listened to, or lightweight local `Activity` for `method` scopes) so .NET's built-in `HttpClient` `DiagnosticsHandler` propagates ONLY standard W3C `traceparent` headers and ASP.NET Core parses incoming `traceparent` into `Activity.Current`.
   - On cross-process entry spans, `ProbeScope` records `TraceId` and remote `ParentSpanId` from `Activity.Current`. `SessionAnalyzer` stitches cross-process child spans by `(TraceId, ParentSpanId)`, keeps monotonic exclusive-time subtraction strictly same-process to avoid cross-process clock skew, and surfaces `DistributedTraces` with explicit remote visibility notes.
 - **Trade-offs**: Zero external dependencies in `Probe.Runtime`, standards-compliant W3C propagation, automatic OpenTelemetry compatibility, and honest visibility boundaries.
+
+## ADR-013: Shared Workspace Path Safety, Ownership Policy & Honest Browser Correlation (Phase 6)
+- **Context**: A static security & correctness review of commit `9e5deb2` identified three high-priority risks:
+  1. `IsolatedWorkspaceBuilder` deleted an existing `--workspace` destination before computing the source copy root, and bare `probe clean` deleted workspace directories without ownership checks or explicit opt-in.
+  2. `BuildBrowserCorrelations` initialized server time from total session duration and clamped negative `browser - server` deltas to zero.
+  3. `CompositeProbeRewriter` used `Identifier.ValueText` / `param.Name`, stripping `@` from escaped C# keywords (e.g. `var @event = await ...`).
+- **Decision**:
+  - Introduce `WorkspacePathPolicy` (shared by `Probe.Build`, `Probe.Collector`, `Probe.Cli`, and `ProbeMcpServer`): compute `copyRoot` first; reject filesystem roots, protected home/temp/managed roots, source trees, ancestors, nested destinations, invalid session identifiers, and symlink/junction ancestors; write canonical-path-bound `.probe-workspace.json` / `.probe-session.json` ownership markers; stage rebuilds in a fresh sibling directory before swapping; make bare `probe clean` preview-only and skip unowned directories on bulk cleanup.
+  - Replace `ServerMeasuredMs`/`ClientAndNetworkDeltaMs` with explicit `BrowserCorrelationStatus` (`Matched`, `MissingTraceId`, `UnmatchedTraceId`, `InconsistentWindow`), `StatusReason`, and nullable `ServerSpanEnvelopeMs` / `ResidualMs` (always serialized via `JsonIgnoreCondition.Never` so `null` is never conflated with `0.0`).
+  - Preserve original identifier tokens via Roslyn syntax construction (`SyntaxFactory.VariableDeclarator(declarator.Identifier.WithoutTrivia())`) and escape keyword parameter names in `value` probes.
+- **Trade-offs**: Breaking schema refinement on `BrowserCorrelationEntry` (documented in `docs/playwright.md`) in exchange for truthful, non-misleading telemetry and ironclad filesystem safety.

@@ -847,15 +847,21 @@ public sealed class CompositeProbeRewriter : CSharpSyntaxRewriter
         }
 
         var explicitTypeText = localSymbol.Type.ToDisplayString(FullyQualifiedTypeWithNullable);
-        var varName = declarator.Identifier.ValueText;
+        // Preserve the original identifier token verbatim (including `@` escaping on C# keywords like `@event`)
+        // and construct both declaration and assignment via Roslyn syntax nodes rather than string interpolation.
+        var identifierToken = declarator.Identifier.WithoutTrivia();
 
-        var declOnly = SyntaxFactory.ParseStatement($"{explicitTypeText} {varName};\r\n")
-            .WithLeadingTrivia(localDecl.GetLeadingTrivia());
+        var declOnly = SyntaxFactory.LocalDeclarationStatement(
+            SyntaxFactory.VariableDeclaration(
+                SyntaxFactory.ParseTypeName(explicitTypeText).WithTrailingTrivia(SyntaxFactory.Space),
+                SyntaxFactory.SingletonSeparatedList(SyntaxFactory.VariableDeclarator(identifierToken))))
+            .WithLeadingTrivia(localDecl.GetLeadingTrivia())
+            .WithTrailingTrivia(SyntaxFactory.CarriageReturnLineFeed);
 
         var assignStmt = SyntaxFactory.ExpressionStatement(
             SyntaxFactory.AssignmentExpression(
                 SyntaxKind.SimpleAssignmentExpression,
-                SyntaxFactory.IdentifierName(varName),
+                SyntaxFactory.IdentifierName(identifierToken),
                 initExpr.WithoutTrivia()))
             .WithTrailingTrivia(SyntaxFactory.CarriageReturnLineFeed);
 
@@ -1110,7 +1116,11 @@ public sealed class CompositeProbeRewriter : CSharpSyntaxRewriter
                 continue;
             }
 
-            var name = param.Name;
+            var rawName = param.Name;
+            var safeIdent = SyntaxFacts.GetKeywordKind(rawName) != SyntaxKind.None ||
+                            SyntaxFacts.GetContextualKeywordKind(rawName) != SyntaxKind.None
+                ? "@" + rawName
+                : rawName;
             string? valueKind = null;
             string? exprText = null;
 
@@ -1118,31 +1128,31 @@ public sealed class CompositeProbeRewriter : CSharpSyntaxRewriter
             {
                 case SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Int16 or SpecialType.System_Byte:
                     valueKind = "numeric";
-                    exprText = $"(long){name}";
+                    exprText = $"(long){safeIdent}";
                     break;
                 case SpecialType.System_Boolean:
                     valueKind = "boolean";
-                    exprText = $"{name} ? 1L : 0L";
+                    exprText = $"{safeIdent} ? 1L : 0L";
                     break;
                 case SpecialType.System_String:
                     valueKind = "string_length";
-                    exprText = $"{name} is null ? -1L : (long){name}.Length";
+                    exprText = $"{safeIdent} is null ? -1L : (long){safeIdent}.Length";
                     break;
                 default:
                     if (param.Type is IArrayTypeSymbol)
                     {
                         valueKind = "array_length";
-                        exprText = $"{name} is null ? -1L : (long){name}.Length";
+                        exprText = $"{safeIdent} is null ? -1L : (long){safeIdent}.Length";
                     }
                     else if (ImplementsCountCollection(param.Type))
                     {
                         valueKind = "collection_count";
-                        exprText = $"{name} is null ? -1L : (long){name}.Count";
+                        exprText = $"{safeIdent} is null ? -1L : (long){safeIdent}.Count";
                     }
                     else if (param.Type.IsReferenceType)
                     {
                         valueKind = "null_check";
-                        exprText = $"{name} is not null ? 1L : 0L";
+                        exprText = $"{safeIdent} is not null ? 1L : 0L";
                     }
                     break;
             }
@@ -1150,8 +1160,8 @@ public sealed class CompositeProbeRewriter : CSharpSyntaxRewriter
             if (valueKind is not null && exprText is not null)
             {
                 var meta = RegisterProbe(spec, ProbeKindNames.Value, line, line,
-                    $"{spec.ShortTypeName}.{spec.Symbol.Name} [value {name}:{valueKind} @L{line}]",
-                    $"{name}:{valueKind}");
+                    $"{spec.ShortTypeName}.{spec.Symbol.Name} [value {rawName}:{valueKind} @L{line}]",
+                    $"{rawName}:{valueKind}");
                 InsertedProbeCount++;
                 var escapedId = SymbolDisplay.FormatLiteral(meta.ProbeId, quote: true);
                 var escapedKind = SymbolDisplay.FormatLiteral(valueKind, quote: true);

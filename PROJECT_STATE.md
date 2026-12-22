@@ -6,7 +6,8 @@
 - **Phase 2 (Dynamic Probe Control & Local Collector)**: Complete (`efde2ee`).
 - **Phase 3 (Fine-Grained Instrumentation)**: Complete (`28b4951`).
 - **Phase 4 (Enterprise Application Support)**: Complete (`75f92c9`).
-- **Phase 5 (Advanced Diagnostics & Ecosystem)**: Complete and verified end-to-end.
+- **Phase 5 (Advanced Diagnostics & Ecosystem)**: Complete (`9e5deb2`).
+- **Phase 6 (Correctness & Safe Workspace Handling)**: Complete and verified in Release mode (`dotnet build Probe.sln -c Release` + `dotnet test Probe.sln -c Release --no-build`).
 
 ## Current Architecture
 - **Solution**: `Probe.sln` (14 projects: 7 `src/*`, 5 `tests/*` including `Probe.Benchmarks`, 2 `samples/*` + `samples/Probe.Sample.Enterprise.sln`).

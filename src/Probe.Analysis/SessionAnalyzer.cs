@@ -263,7 +263,7 @@ public sealed class SessionAnalyzer
 
         var blazorDiagnostics = BlazorDiagnosticsAnalyzer.Analyze(manifest, symbolStatsList, callTree);
         var runtimeDiagnostics = BuildRuntimeDiagnosticsSummary(diagnosticsSamples);
-        var browserCorrelations = BuildBrowserCorrelations(browserMeasurements, events, sessionDurationMs);
+        var browserCorrelations = BuildBrowserCorrelations(browserMeasurements, events);
 
         return new AnalysisReport
         {
@@ -330,8 +330,7 @@ public sealed class SessionAnalyzer
 
     private static List<BrowserCorrelationEntry> BuildBrowserCorrelations(
         IReadOnlyList<BrowserPaintMeasurement>? measurements,
-        IReadOnlyList<ProbeEvent> events,
-        double sessionDurationMs)
+        IReadOnlyList<ProbeEvent> events)
     {
         if (measurements is null || measurements.Count == 0)
         {
@@ -341,28 +340,88 @@ public sealed class SessionAnalyzer
         var list = new List<BrowserCorrelationEntry>(measurements.Count);
         foreach (var m in measurements)
         {
-            double serverMs = sessionDurationMs;
-            if (!string.IsNullOrWhiteSpace(m.TraceId))
+            var browserMs = Math.Round(m.ActionToPaintMs, 3);
+
+            if (string.IsNullOrWhiteSpace(m.TraceId))
             {
-                var traceEvents = events.Where(e => string.Equals(e.TraceId, m.TraceId, StringComparison.OrdinalIgnoreCase)).ToList();
-                if (traceEvents.Count > 0)
+                list.Add(new BrowserCorrelationEntry
                 {
-                    var minT = traceEvents.Min(e => e.StartUtcTicks);
-                    var maxT = traceEvents.Max(e => e.StartUtcTicks + (long)(e.DurationMs * TimeSpan.TicksPerMillisecond));
-                    serverMs = Math.Round(Math.Max(0, (maxT - minT) / (double)TimeSpan.TicksPerMillisecond), 3);
-                }
+                    Scenario = m.Scenario,
+                    Url = m.Url,
+                    TraceId = null,
+                    Status = BrowserCorrelationStatus.MissingTraceId,
+                    StatusReason = "Browser measurement has no traceId; server duration and residual cannot be attributed.",
+                    MatchedSpanCount = 0,
+                    BrowserActionToPaintMs = browserMs,
+                    FirstContentfulPaintMs = m.FirstContentfulPaintMs,
+                    LargestContentfulPaintMs = m.LargestContentfulPaintMs,
+                    ServerSpanEnvelopeMs = null,
+                    ResidualMs = null
+                });
+                continue;
             }
 
+            var traceEvents = events
+                .Where(e => string.Equals(e.TraceId, m.TraceId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (traceEvents.Count == 0)
+            {
+                list.Add(new BrowserCorrelationEntry
+                {
+                    Scenario = m.Scenario,
+                    Url = m.Url,
+                    TraceId = m.TraceId,
+                    Status = BrowserCorrelationStatus.UnmatchedTraceId,
+                    StatusReason = $"No recorded server spans matched traceId '{m.TraceId}'.",
+                    MatchedSpanCount = 0,
+                    BrowserActionToPaintMs = browserMs,
+                    FirstContentfulPaintMs = m.FirstContentfulPaintMs,
+                    LargestContentfulPaintMs = m.LargestContentfulPaintMs,
+                    ServerSpanEnvelopeMs = null,
+                    ResidualMs = null
+                });
+                continue;
+            }
+
+            var minT = traceEvents.Min(e => e.StartUtcTicks);
+            var maxT = traceEvents.Max(e => e.StartUtcTicks + (long)Math.Round(e.DurationMs * TimeSpan.TicksPerMillisecond));
+            var envelopeMs = Math.Round(Math.Max(0.0, (maxT - minT) / (double)TimeSpan.TicksPerMillisecond), 3);
+
+            if (envelopeMs > browserMs)
+            {
+                list.Add(new BrowserCorrelationEntry
+                {
+                    Scenario = m.Scenario,
+                    Url = m.Url,
+                    TraceId = m.TraceId,
+                    Status = BrowserCorrelationStatus.InconsistentWindow,
+                    StatusReason = string.Create(CultureInfo.InvariantCulture,
+                        $"Matched server span envelope ({envelopeMs:F3} ms) exceeds browser action-to-paint ({browserMs:F3} ms); windows are inconsistent."),
+                    MatchedSpanCount = traceEvents.Count,
+                    BrowserActionToPaintMs = browserMs,
+                    FirstContentfulPaintMs = m.FirstContentfulPaintMs,
+                    LargestContentfulPaintMs = m.LargestContentfulPaintMs,
+                    ServerSpanEnvelopeMs = envelopeMs,
+                    ResidualMs = null
+                });
+                continue;
+            }
+
+            var residualMs = Math.Round(browserMs - envelopeMs, 3);
             list.Add(new BrowserCorrelationEntry
             {
                 Scenario = m.Scenario,
                 Url = m.Url,
                 TraceId = m.TraceId,
-                BrowserActionToPaintMs = Math.Round(m.ActionToPaintMs, 3),
+                Status = BrowserCorrelationStatus.Matched,
+                StatusReason = $"Matched {traceEvents.Count} server span(s) on traceId '{m.TraceId}'.",
+                MatchedSpanCount = traceEvents.Count,
+                BrowserActionToPaintMs = browserMs,
                 FirstContentfulPaintMs = m.FirstContentfulPaintMs,
                 LargestContentfulPaintMs = m.LargestContentfulPaintMs,
-                ServerMeasuredMs = serverMs,
-                ClientAndNetworkDeltaMs = Math.Round(Math.Max(0, m.ActionToPaintMs - serverMs), 3)
+                ServerSpanEnvelopeMs = envelopeMs,
+                ResidualMs = residualMs
             });
         }
 
@@ -586,6 +645,26 @@ public static class MarkdownReportExporter
             foreach (var f in report.BlazorDiagnostics.Findings)
             {
                 sb.AppendLine($"- **[{f.Kind}]** `{f.Symbol}` ({f.File}:{f.Line}): {f.Detail}");
+            }
+        }
+
+        if (report.BrowserCorrelations.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("## Browser-to-Server Correlation");
+            sb.AppendLine();
+            sb.AppendLine("| Scenario | Status | Browser (ms) | Server Envelope (ms) | Residual (ms) | Reason |");
+            sb.AppendLine("|---|---|---:|---:|---:|---|");
+            foreach (var b in report.BrowserCorrelations)
+            {
+                var srvText = b.ServerSpanEnvelopeMs.HasValue
+                    ? string.Create(CultureInfo.InvariantCulture, $"{b.ServerSpanEnvelopeMs.Value:F2}")
+                    : "unknown";
+                var resText = b.ResidualMs.HasValue
+                    ? string.Create(CultureInfo.InvariantCulture, $"{b.ResidualMs.Value:F2}")
+                    : "unknown";
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                    $"| {b.Scenario} | `{b.Status}` | {b.BrowserActionToPaintMs:F2} | {srvText} | {resText} | {b.StatusReason} |"));
             }
         }
 

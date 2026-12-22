@@ -39,7 +39,7 @@ public sealed class FineGrainedInvestigationTests
         var repoRoot = FindRepoRoot();
         var sampleDir = Path.Combine(repoRoot, "samples", "Probe.Sample.Api");
         var sampleCsproj = Path.Combine(sampleDir, "Probe.Sample.Api.csproj");
-        var origDll = Path.Combine(sampleDir, "bin", "Debug", "net10.0", "Probe.Sample.Api.dll");
+        var origDll = typeof(Probe.Sample.Api.Services.OrderDashboardService).Assembly.Location;
 
         var tempRoot = Path.Combine(Path.GetTempPath(), "probe-p3-e2e-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);

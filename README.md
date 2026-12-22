@@ -155,7 +155,7 @@ Plans follow [schemas/instrumentation-plan.schema.json](schemas/instrumentation-
 | `probe compare --baseline <s1> --current <s2> [--json]` | Compare baseline vs. current sessions for improvements and regressions |
 | `probe query [--session <id\|latest>] [--method <pat>] [--json]` | Filtered symbol and invocation query |
 | `probe export [--session <id\|latest>] [--format markdown\|json]` | Export full session report |
-| `probe clean [--workspace <dir>] [--sessions] [--all] [--json]` | Remove disposable workspaces and/or sessions |
+| `probe clean [--workspace <dir>] [--session <id>] [--all-workspaces] [--sessions] [--all] [--json]` | Preview (bare) or safely remove verified Probe.NET-owned workspaces/sessions |
 
 Exit codes: `0` success, `1` runtime error, `2` usage/validation error, `3` compilation/build error.
 

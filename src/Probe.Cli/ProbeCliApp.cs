@@ -10,6 +10,7 @@ using Probe.Core.Collector;
 using Probe.Core.Diagnostics;
 using Probe.Core.Json;
 using Probe.Core.Planning;
+using Probe.Core.Safety;
 using Probe.Roslyn;
 
 namespace Probe.Cli;
@@ -77,6 +78,15 @@ public sealed class ProbeCliApp
                 "clean" => HandleClean(parsed, jsonMode),
                 _ => UnknownCommand(command)
             };
+        }
+        catch (WorkspaceSafetyException ex)
+        {
+            _stderr.WriteLine($"Safety refusal [{ex.ReasonCode}]: {ex.Message}");
+            if (jsonMode)
+            {
+                WriteJson(new { refused = true, reasonCode = ex.ReasonCode, error = ex.Message });
+            }
+            return ExitCodes.UsageOrValidationError;
         }
         catch (Exception ex)
         {
@@ -806,6 +816,21 @@ public sealed class ProbeCliApp
                 _stdout.WriteLine($"  [{f.Kind}] {f.Detail}");
             }
         }
+        if (report.BrowserCorrelations.Count > 0)
+        {
+            _stdout.WriteLine($"Browser Correlations ({report.BrowserCorrelations.Count}):");
+            foreach (var b in report.BrowserCorrelations)
+            {
+                var srv = b.ServerSpanEnvelopeMs.HasValue
+                    ? string.Create(CultureInfo.InvariantCulture, $"{b.ServerSpanEnvelopeMs.Value:F2}ms")
+                    : "unknown";
+                var res = b.ResidualMs.HasValue
+                    ? string.Create(CultureInfo.InvariantCulture, $"{b.ResidualMs.Value:F2}ms")
+                    : "unknown";
+                _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"  [{b.Status}] {b.Scenario}: browser={b.BrowserActionToPaintMs:F2}ms, serverEnvelope={srv}, residual={res} ({b.StatusReason})"));
+            }
+        }
         _stdout.WriteLine("Top Hotspots:");
         foreach (var h in report.Hotspots)
         {
@@ -975,7 +1000,14 @@ public sealed class ProbeCliApp
         var data = store.LoadSession(parsed.GetOption("--session"));
         var format = (parsed.GetOption("--format") ?? "markdown").ToLowerInvariant();
         var analyzer = new SessionAnalyzer();
-        var report = analyzer.Analyze(data.Manifest, data.Events, data.ProcessStats, data.Metadata, markers: data.Markers);
+        var report = analyzer.Analyze(
+            data.Manifest,
+            data.Events,
+            data.ProcessStats,
+            data.Metadata,
+            markers: data.Markers,
+            diagnosticsSamples: data.DiagnosticsSamples,
+            browserMeasurements: data.BrowserMeasurements);
 
         string content = format switch
         {
@@ -1000,39 +1032,117 @@ public sealed class ProbeCliApp
 
     private int HandleClean(ParsedArgs parsed, bool jsonMode)
     {
-        var removedWorkspaces = 0;
-        var removedSessions = 0;
+        var policy = WorkspacePathPolicy.Default;
+        var wsRoot = ProbePaths.GetWorkspacesRoot();
+        var sessionsRoot = ProbePaths.GetSessionsRoot();
+        var protectedRoots = new[] { ProbePaths.GetDataRoot(), wsRoot, sessionsRoot };
 
         var specificWorkspace = parsed.GetOption("--workspace");
         var specificSession = parsed.GetOption("--session");
         var cleanAll = parsed.HasFlag("--all");
+        var cleanAllWorkspaces = parsed.HasFlag("--all-workspaces") || cleanAll;
         var cleanSessions = parsed.HasFlag("--sessions") || cleanAll;
 
-        if (!string.IsNullOrWhiteSpace(specificWorkspace))
+        var hasExplicitTarget = !string.IsNullOrWhiteSpace(specificWorkspace) ||
+                                !string.IsNullOrWhiteSpace(specificSession) ||
+                                cleanAllWorkspaces ||
+                                cleanSessions;
+
+        // Bare `probe clean` deletes NOTHING — prints a safe preview of owned directories and usage guidance.
+        if (!hasExplicitTarget)
         {
-            if (Directory.Exists(specificWorkspace))
-            {
-                Directory.Delete(specificWorkspace, recursive: true);
-                removedWorkspaces++;
-            }
-        }
-        else if (!string.IsNullOrWhiteSpace(specificSession))
-        {
-            var ws = Path.Combine(ProbePaths.GetWorkspacesRoot(), specificSession);
-            if (Directory.Exists(ws))
-            {
-                Directory.Delete(ws, recursive: true);
-                removedWorkspaces++;
-            }
-        }
-        else
-        {
-            var wsRoot = ProbePaths.GetWorkspacesRoot();
+            var ownedWorkspaces = new List<string>();
+            var unownedWorkspaces = new List<string>();
             if (Directory.Exists(wsRoot))
             {
                 foreach (var dir in Directory.EnumerateDirectories(wsRoot))
                 {
-                    Directory.Delete(dir, recursive: true);
+                    if (policy.ValidateForWorkspaceDeletion(dir, protectedRoots).IsAllowed)
+                        ownedWorkspaces.Add(dir);
+                    else
+                        unownedWorkspaces.Add(dir);
+                }
+            }
+
+            var ownedSessions = new List<string>();
+            if (Directory.Exists(sessionsRoot))
+            {
+                foreach (var dir in Directory.EnumerateDirectories(sessionsRoot))
+                {
+                    if (policy.ValidateForSessionDeletion(dir, protectedRoots).IsAllowed)
+                        ownedSessions.Add(dir);
+                }
+            }
+
+            if (jsonMode)
+            {
+                WriteJson(new
+                {
+                    previewOnly = true,
+                    removedWorkspaces = 0,
+                    removedSessions = 0,
+                    ownedWorkspaces,
+                    unownedSkipped = unownedWorkspaces,
+                    ownedSessions,
+                    hint = "Specify --workspace <dir>, --session <id>, --all-workspaces, --sessions, or --all to delete."
+                });
+                return ExitCodes.Success;
+            }
+
+            _stdout.WriteLine("Preview only — no files were deleted.");
+            _stdout.WriteLine($"  Owned workspaces ({ownedWorkspaces.Count}), unowned skipped ({unownedWorkspaces.Count}), owned sessions ({ownedSessions.Count}).");
+            _stdout.WriteLine("  Use --workspace <dir>, --session <id>, --all-workspaces, --sessions, or --all to delete.");
+            return ExitCodes.Success;
+        }
+
+        var removedWorkspaces = 0;
+        var removedSessions = 0;
+        var skippedUnowned = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(specificWorkspace))
+        {
+            var check = policy.ValidateForWorkspaceDeletion(specificWorkspace, protectedRoots);
+            if (!check.IsAllowed)
+            {
+                throw new WorkspaceSafetyException(check.ReasonCode!, check.Reason!);
+            }
+
+            Directory.Delete(policy.NormalizePath(specificWorkspace), recursive: true);
+            removedWorkspaces++;
+        }
+        else if (!string.IsNullOrWhiteSpace(specificSession))
+        {
+            var idCheck = policy.ValidateSessionIdentifier(specificSession);
+            if (!idCheck.IsAllowed)
+            {
+                throw new WorkspaceSafetyException(idCheck.ReasonCode!, idCheck.Reason!);
+            }
+
+            var ws = Path.Combine(wsRoot, specificSession);
+            var check = policy.ValidateForWorkspaceDeletion(ws, protectedRoots);
+            if (!check.IsAllowed)
+            {
+                throw new WorkspaceSafetyException(check.ReasonCode!, check.Reason!);
+            }
+
+            Directory.Delete(policy.NormalizePath(ws), recursive: true);
+            removedWorkspaces++;
+        }
+        else if (cleanAllWorkspaces)
+        {
+            if (Directory.Exists(wsRoot))
+            {
+                foreach (var dir in Directory.EnumerateDirectories(wsRoot))
+                {
+                    var check = policy.ValidateForWorkspaceDeletion(dir, protectedRoots);
+                    if (!check.IsAllowed)
+                    {
+                        skippedUnowned.Add(dir);
+                        _stderr.WriteLine($"Skipped unowned directory '{dir}': {check.Reason}");
+                        continue;
+                    }
+
+                    Directory.Delete(policy.NormalizePath(dir), recursive: true);
                     removedWorkspaces++;
                 }
             }
@@ -1040,17 +1150,19 @@ public sealed class ProbeCliApp
 
         if (cleanSessions)
         {
-            var store = new SessionStore(ProbePaths.GetSessionsRoot());
-            removedSessions = store.CleanAllSessions();
+            var store = new SessionStore(sessionsRoot);
+            var (removed, skippedSess) = store.CleanOwnedSessions(protectedRoots);
+            removedSessions = removed;
+            skippedUnowned.AddRange(skippedSess);
         }
 
         if (jsonMode)
         {
-            WriteJson(new { removedWorkspaces, removedSessions });
+            WriteJson(new { removedWorkspaces, removedSessions, skippedUnowned });
             return ExitCodes.Success;
         }
 
-        _stdout.WriteLine($"Cleaned {removedWorkspaces} workspace(s) and {removedSessions} session(s).");
+        _stdout.WriteLine($"Cleaned {removedWorkspaces} workspace(s) and {removedSessions} session(s) (skipped {skippedUnowned.Count} unowned).");
         return ExitCodes.Success;
     }
 
@@ -1134,7 +1246,7 @@ public sealed class ProbeCliApp
               probe compare --baseline <s1> --current <s2> [--json]
               probe query [--session <id|latest>] [--method <pat>] [--type <pat>] [--namespace <pat>] [--probe <id>] [--min-ms <n>] [--json]
               probe export [--session <id|latest>] [--format markdown|json] [--output <path>]
-              probe clean [--workspace <dir>] [--session <id>] [--sessions] [--all] [--json]
+              probe clean [--workspace <dir>] [--session <id>] [--all-workspaces] [--sessions] [--all] [--json] (bare clean previews only)
             """);
     }
 }

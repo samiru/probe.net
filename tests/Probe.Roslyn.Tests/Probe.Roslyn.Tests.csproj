@@ -8,6 +8,7 @@
     <ProjectReference Include="..\..\src\Probe.Core\Probe.Core.csproj" />
     <ProjectReference Include="..\..\src\Probe.Roslyn\Probe.Roslyn.csproj" />
     <ProjectReference Include="..\..\src\Probe.Runtime\Probe.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\Probe.Analysis\Probe.Analysis.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />

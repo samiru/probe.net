@@ -58,7 +58,7 @@ public sealed class EndToEndPipelineTests
         try
         {
             // 1. Run original (uninstrumented) sample scenario for baseline output comparison
-            var origDll = Path.Combine(sampleDir, "bin", "Debug", "net10.0", "Probe.Sample.Api.dll");
+            var origDll = typeof(Probe.Sample.Api.Services.OrderDashboardService).Assembly.Location;
             Assert.True(File.Exists(origDll), $"Expected compiled sample assembly at {origDll}");
             var baselineOutput = await RunDotnetDllAsync(origDll, "--run-scenario");
 
