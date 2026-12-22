@@ -79,3 +79,13 @@
   - Default pipe prefix derives from SHA-256 of `<UserDomain>\<UserName>` (`probe-net-<hash>`), overridable via `--pipe` or `PROBE_PIPE_NAME` for parallel test isolation.
   - On connect, `ProbeIpcClient` sends `hello` and waits up to 250 ms for an atomic `hello_ack` carrying `{ recording, sessionId, disabledProbes }` so even short-lived processes honor active probe filters before their first instrumented call; if no collector is listening, it proceeds fail-safely and retries in the background.
 - **Trade-offs**: Zero external dependencies in `Probe.Runtime`, OS-enforced per-user ACLs on Windows and Unix, supports arbitrary concurrent processes per session, and avoids race conditions on short-lived target runs.
+
+## ADR-011: Zero-Closure Statement-Level Rewriting and Data-Flow Validation for Fine-Grained Probes
+- **Context**: Instrumenting `await`, `invocation`, `loop`, `branch`, `block`, and `statement` probes inside method bodies can easily introduce subtle bugs if implemented naively (closure/delegate allocations, broken `ConfigureAwait`, double-consumed `ValueTask`, altered evaluation order, shortened `using var` disposal, or local variables trapped inside newly introduced `{ ... }` blocks).
+- **Decision**:
+  - Implement `CompositeProbeRewriter` using statement-level `struct` scopes (`ProbeScope` and `ProbeLoopScope`) with zero lambda/delegate/closure allocations and zero extra async state machines.
+  - For single-declarator `var x = await expr;` and `var x = foo();`, split into `<ExplicitType> x;` in the outer block followed by a scoped `try/catch/finally` assignment (`x = await expr;`), after verifying via `SemanticModel` that the local is not `ref`, `ref struct`, anonymous, `using`, or declaring `out var`/pattern variables.
+  - Explicitly skip complex embedded awaits (`ComplexAwaitContext`) and `out var` invocations (`DeclaresOutOrPatternVariable`).
+  - For line-range `block` probes, validate variable lifetimes via `SemanticModel.AnalyzeDataFlow` and skip if any declared local escapes (`BlockVariableEscapesScope`) or if `using var` disposal would be shortened (`BlockUsingLifetime`).
+  - For `loop` probes (`for`, `foreach`, `while`, `do-while`), use stack-allocated `ProbeLoopScope` (`BeginIteration` / `EndIteration` in `try/finally`) to emit exactly **one** aggregated event per loop execution (`IterationCount`, total elapsed, `MaxIterationMs`), preserving `continue`, `break`, `return`, and exceptions.
+- **Trade-offs**: Strictly preserves C# semantics and avoids per-iteration event storms, intentionally skipping ambiguous sub-expression awaits rather than risking behavioral changes.

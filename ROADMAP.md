@@ -28,15 +28,15 @@ Deliver an end-to-end CLI pipeline producing real measurements from a sample app
 - [x] Measured and documented disabled-probe overhead (`25.7 ns/call` global off, `55.0 ns/call` selective off, `0 B` allocated)
 - [ ] SQLite optional index for very large sessions (deferred until session sizes warrant indexing)
 
-## Phase 3 — Fine-Grained Instrumentation (Next)
-- Await probes (preserving `ConfigureAwait`, cancellation, exceptions, `ValueTask` single-consumption)
-- Invocation probes (without closure/delegate allocations)
-- Block and statement probes (with scope and control-flow validation)
-- Loop probes (aggregated iteration count, total/avg/max/sampled durations)
-- Branch and counter probes
-- Value probes (opt-in, safe metadata only)
+## Phase 3 — Fine-Grained Instrumentation (Complete)
+- [x] Await probes (preserving `ConfigureAwait`, cancellation, exceptions, evaluation order, `ValueTask` single-consumption; explicitly skipping complex embedded awaits)
+- [x] Invocation probes (zero closure/delegate allocations; explicitly skipping `out var`/pattern declarations)
+- [x] Block and statement probes (Roslyn `AnalyzeDataFlow` scope & `using`-lifetime validation)
+- [x] Loop probes (`for`, `foreach`, `while`, `do-while`; single aggregated event with `IterationCount`, total/avg/max duration)
+- [x] Branch (`if`/`else if`/`else`/`switch`) and counter probes
+- [x] Multi-selector merging per method for iterative drill-down plans
 
-## Phase 4 — Enterprise Application Support
+## Phase 4 — Enterprise Application Support (Next)
 - Multi-project solution graphs, linked files, multi-targeting, conditional compilation
 - ASP.NET Core middleware/endpoint correlation and Blazor code-behind lifecycle instrumentation (`samples/Probe.Sample.Blazor`)
 - Distributed tracing via `System.Diagnostics.Activity` and W3C Trace Context / OpenTelemetry integration

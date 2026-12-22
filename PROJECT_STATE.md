@@ -2,44 +2,40 @@
 
 ## Current Implementation Phase
 - **Phase 0 (Technical Feasibility)**: Complete.
-- **Phase 1 (Working Vertical Slice)**: Complete (committed at `41a2df2`).
-- **Phase 2 (Dynamic Probe Control & Local Collector)**: Complete and verified end-to-end.
-- **Next Phase**: Phase 3 — Fine-Grained Instrumentation (`await`, `invocation`, `block`, `statement`, `loop`, `branch`, `counter`).
+- **Phase 1 (Working Vertical Slice)**: Complete (commit `41a2df2`).
+- **Phase 2 (Dynamic Probe Control & Local Collector)**: Complete (commit `efde2ee`).
+- **Phase 3 (Fine-Grained Instrumentation)**: Complete and verified end-to-end.
+- **Next Phase**: Phase 4 — Enterprise Application Support (multi-project solutions, ASP.NET Core / Blazor code-behind, distributed tracing / OpenTelemetry, Visual Studio F5 workflow).
 
 ## Current Architecture
 - **Solution**: `Probe.sln` (`net10.0` toolkit & tests; `net8.0` zero-dependency `Probe.Runtime`).
 - **Components**:
-  - `src/Probe.Core`: JSON plan schema (`schemas/instrumentation-plan.schema.json`), `PlanValidator`, `GlobMatcher`, `ProbeManifest`, `ChecksumUtility`, `StalenessChecker`, telemetry, inspection, and IPC/collector models.
-  - `src/Probe.Runtime`: `struct ProbeScope`, `AsyncLocal<InvocationFrame?>` correlation, bounded channel (`Wait` mode + non-blocking `TryWrite`) JSONL writer, `ProbeIpcClient` (user-scoped named pipe with `hello`/`hello_ack` sync and fail-safe reconnection), dynamic probe override registry, fail-safe shutdown.
-  - `src/Probe.Roslyn`: `MsBuildWorkspaceLoader` (`MSBuildWorkspace` primary + `AdhocWorkspace` fallback), `MethodEligibilityAnalyzer`, `MethodProbeRewriter`, `RoslynInstrumentationEngine` with in-memory compilation verification.
-  - `src/Probe.Build`: `IsolatedWorkspaceBuilder` (copies source + ancestor build props up to `.git` root, injects `Probe.Runtime.dll`, sanitizes `MSBuildLocator` env vars, builds portable PDBs).
-  - `src/Probe.Collector`: `SessionStore`, `InstrumentedProcessRunner`, `ProbeCollectorServer` (user-scoped dual named pipes, multi-process sessions, live probe filtering, scenario markers), `ProbeCollectorClient`.
-  - `src/Probe.Analysis`: `IntervalUnionCalculator`, `SessionAnalyzer`, `TimelineAndComparisonEngine`, `MarkdownReportExporter`.
-  - `src/Probe.Cli`: Deterministic `probe` CLI supporting Phase 1 + Phase 2 commands (`collect`, `probes`, `timeline`, `compare`, `run --pipe|--attach`).
+  - `src/Probe.Core`: Plan schema & validator, glob matching, manifest, checksums, telemetry & IPC models.
+  - `src/Probe.Runtime`: `ProbeScope`, `ProbeLoopScope` (single aggregated event per loop), `RecordBranchHit`/`RecordCounter`, `AsyncLocal<InvocationFrame?>` correlation, bounded channel JSONL writer, `ProbeIpcClient` (`PipeOptions.CurrentUserOnly`, `hello_ack` sync).
+  - `src/Probe.Roslyn`: `MsBuildWorkspaceLoader`, `MethodEligibilityAnalyzer`, `CompositeProbeRewriter` (`method`, `await`, `invocation`, `loop`, `branch`, `block`, `statement`, `counter` with `AnalyzeDataFlow` scope validation), `RoslynInstrumentationEngine` with in-memory compilation verification.
+  - `src/Probe.Build`: `IsolatedWorkspaceBuilder` (disposable workspace, ancestor build props up to `.git` root, `Probe.Runtime.dll` injection, `MSBuildLocator` env-var sanitization, portable PDB build).
+  - `src/Probe.Collector`: `SessionStore`, `InstrumentedProcessRunner`, `ProbeCollectorServer` (dual user-scoped named pipes, multi-process sessions), `ProbeCollectorClient`.
+  - `src/Probe.Analysis`: `IntervalUnionCalculator`, `SessionAnalyzer` (with `ProbeKind` and loop metrics), `TimelineAndComparisonEngine`, `MarkdownReportExporter`.
+  - `src/Probe.Cli`: Deterministic `probe` CLI (`inspect`, `symbols`, `plan`, `instrument`, `build`, `run`, `collect`, `probes`, `sessions`, `analyze`, `tree`, `hotspots`, `timeline`, `compare`, `query`, `export`, `clean`).
 
 ## Completed Functionality
-- Phase 1 vertical slice + Phase 2 live collector and dynamic runtime probe control:
-  - Live `probe probes disable/enable/reset` (by `--id`, `--method`, `--type`, `--namespace`, `--project`) without restarting target processes.
-  - Live `probe collect start|stop|pause|resume|clear|mark|status|processes` over user-scoped named pipes (`PipeOptions.CurrentUserOnly`).
-  - Multi-process session collection (verified with two simultaneous instrumented `Probe.Sample.Api` OS processes).
-  - Chronological `probe timeline` (interleaving spans + scenario markers) and `probe compare --baseline --current` regression/improvement classification.
-  - Measured disabled-probe overhead: **25.7 ns/call** (globally disabled) and **55.0 ns/call** (selectively disabled), **0 bytes allocated** (Debug build).
-- Automated test suites (**32/32 passed, 0 warnings, 0 errors**):
+- Full method + fine-grained instrumentation (`method`, `await`, `invocation`, `loop`, `branch`, `block`, `statement`, `counter`) verified on `samples/Probe.Sample.Api`:
+  - Drill-down `await` probes explain `OrderDashboardService.LoadEnrichedMetricsParallelAsync`'s previously unexplained `Task.Delay(35)` delay (`unexplainedElapsedMs` drops from ~43 ms to < 5 ms).
+  - `PricingService.ComputeOrderAnalytics` loop probe aggregates all 40 iterations into 1 loop event (`TotalIterations == 40`) while inner invocation probes capture per-call LINQ hotspots.
+  - Live named-pipe collector + zero-restart dynamic probe toggling + multi-process collection + `timeline` + `compare`.
+- Automated test suites (**39/39 passed, 0 warnings, 0 errors**):
   - `Probe.Core.Tests`: 15/15 passed
   - `Probe.Runtime.Tests`: 8/8 passed
-  - `Probe.Roslyn.Tests`: 5/5 passed
-  - `Probe.IntegrationTests`: 4/4 passed
+  - `Probe.Roslyn.Tests`: 11/11 passed
+  - `Probe.IntegrationTests`: 5/5 passed
 
 ## Known Limitations
-- Method-level probes only; fine-grained probes (`await`, `invocation`, `block`, `statement`, `loop`, `branch`, `counter`, `value`) are scheduled for Phase 3.
-- Non-async `Task`/`ValueTask` pass-throughs and unsupported constructs (`yield`, `IAsyncEnumerable`, `ref` returns, `ref struct`, `unsafe`, `async void`, `goto`, compiler-generated, bodyless declarations) are explicitly skipped and reported.
-- SQLite indexing for very large sessions, Blazor code-behind/Razor, OpenTelemetry distributed propagation, and EventPipe correlation are scheduled for Phases 4–5.
-
-## Outstanding Technical Problems
-- None blocking. In restricted sandboxes where named pipes and `AppData\Roaming\NuGet\NuGet.Config` are denied, unit tests run cleanly inside the sandbox (`--no-restore --disable-build-servers -m:1 -p:UseSharedCompilation=false`), while integration tests requiring NuGet restore and Windows Named Pipes run with normal host permissions.
+- Complex embedded awaits (e.g., `if (await ...)`), `out var`/pattern-declaring invocations, and block slices with escaping locals or shortened `using var` lifetimes are intentionally skipped and reported rather than rewritten unsafely.
+- Safe opt-in `value` probes are scheduled for a later phase.
+- Multi-project Blazor code-behind sample (`samples/Probe.Sample.Blazor`), W3C/OpenTelemetry distributed tracing, Visual Studio F5 workflow docs/tests, EventPipe correlation, and Razor `.razor` generated code instrumentation are scheduled for Phases 4–5.
 
 ## Recommended Next Task
-- **T3.1**: Implement `await` probe rewriting in `Probe.Roslyn` (preserving `ConfigureAwait`, cancellation, exceptions, evaluation order, synchronization context, and `ValueTask` single-consumption rules).
+- **T4.1–T4.4**: Phase 4 enterprise application support (multi-project solution instrumentation, `samples/Probe.Sample.Blazor` code-behind lifecycle instrumentation, `Activity` / W3C / OpenTelemetry correlation, and Visual Studio isolated solution workflow).
 
 ## Build and Test Commands
 ```powershell

@@ -92,7 +92,7 @@ public static partial class PlanValidator
                         }
                         else if (!ProbeKindNames.ImplementedInCurrentPhase.Contains(probe))
                         {
-                            result.Warnings.Add($"Target[{i}] requests probe type '{probe}', which is scheduled for a later phase and will be skipped in Phase 1.");
+                            result.Warnings.Add($"Target[{i}] requests probe type '{probe}', which is scheduled for a later phase and will be skipped.");
                         }
                     }
                 }

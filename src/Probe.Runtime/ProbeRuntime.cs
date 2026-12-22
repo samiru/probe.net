@@ -546,6 +546,15 @@ public static class ProbeRuntime
             {
                 json.WriteString("exceptionType", record.ExceptionType);
             }
+            if (record.IterationCount.HasValue)
+            {
+                json.WriteNumber("iterationCount", record.IterationCount.Value);
+            }
+            if (record.MaxIterationTicks.HasValue)
+            {
+                var maxIterMs = Math.Max(0L, record.MaxIterationTicks.Value) * 1000.0 / freq;
+                json.WriteNumber("maxIterationMs", Math.Round(maxIterMs, 6));
+            }
             json.WriteEndObject();
         }
 

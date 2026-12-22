@@ -81,7 +81,7 @@ public sealed class PlanValidatorTests
                 new TargetSelector
                 {
                     Type = "App.Service",
-                    Probes = [ProbeKindNames.Method, ProbeKindNames.Await]
+                    Probes = [ProbeKindNames.Method, ProbeKindNames.Value]
                 }
             ]
         };
@@ -89,7 +89,7 @@ public sealed class PlanValidatorTests
         var result = PlanValidator.Validate(plan);
         Assert.True(result.IsValid);
         Assert.Single(result.Warnings);
-        Assert.Contains("await", result.Warnings[0], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("value", result.Warnings[0], StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

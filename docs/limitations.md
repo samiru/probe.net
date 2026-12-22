@@ -1,9 +1,8 @@
-# Known Limitations & Scope Boundaries (Phase 2)
+# Known Limitations & Scope Boundaries (Phase 3)
 
 ## Instrumentation Coverage
-- Phases 1–2 implement **method-level probes** only. Fine-grained probes (`await`, `invocation`, `block`, `statement`, `loop`, `branch`, `counter`, `value`) are validated in the plan schema and reported as `availableProbeTypes` in analysis, with rewriting scheduled for Phase 3.
-- Non-async pass-through methods returning `Task`/`Task<T>` or `ValueTask`/`ValueTask<T>` are explicitly skipped (`NonAsyncTaskPassThrough` / `NonAsyncValueTaskPassThrough`) rather than reporting misleading synchronous-handoff durations or risking double consumption of a `ValueTask`.
-- Unsupported language constructs (`yield` iterators, `IAsyncEnumerable`, `ref` returns, `ref struct` methods/signatures, `unsafe` code, `async void`, `goto`, compiler-generated methods, bodyless abstract/extern/partial declarations) are explicitly skipped and reported in the manifest.
+- Phases 1–3 implement `method`, `await`, `invocation`, `loop`, `branch`, `block`, `statement`, and `counter` probes. Safe opt-in `value` probes are scheduled for a later phase.
+- Correctness is prioritized over coverage: complex embedded awaits (e.g. `if (await ...)`), invocations declaring `out var`/pattern variables, block slices whose local variables escape scope or shorten `using var` disposal, non-async `Task`/`ValueTask` pass-through methods, and unsupported constructs (`yield`, `IAsyncEnumerable`, `ref` returns, `ref struct`, `unsafe`, `async void`, `goto`, compiler-generated, bodyless declarations) are explicitly skipped and reported in `manifest.skipped`.
 - Dynamic probe control (`probe probes enable/disable/reset`) toggles probes that were already compiled into the instrumented build; inserting brand-new probes still requires `probe instrument` + `probe build`.
 
 ## Telemetry & Metrics

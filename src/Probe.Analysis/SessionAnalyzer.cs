@@ -131,10 +131,23 @@ public sealed class SessionAnalyzer
             var totalElapsed = durations.Sum();
             var totalExclusive = group.Sum(e => exclusiveMsByKey[(e.ProcessId, e.InvocationId)]);
             var totalOverlap = group.Sum(e => overlapMsByKey[(e.ProcessId, e.InvocationId)]);
+            var probeKind = meta?.ProbeKind ?? group.First().EventType;
+
+            long? totalIterations = null;
+            double? avgIterMs = null;
+            double? maxIterMs = null;
+            if (group.Any(e => e.IterationCount.HasValue))
+            {
+                var iterSum = group.Sum(e => e.IterationCount ?? 0);
+                totalIterations = iterSum;
+                avgIterMs = iterSum > 0 ? Math.Round(totalElapsed / iterSum, 4) : 0;
+                maxIterMs = Math.Round(group.Max(e => e.MaxIterationMs ?? 0), 4);
+            }
 
             symbolStatsList.Add(new SymbolStats
             {
                 ProbeId = group.Key,
+                ProbeKind = probeKind,
                 Symbol = meta?.SymbolDisplay ?? group.Key,
                 Signature = meta?.Signature ?? group.Key,
                 Namespace = meta?.Namespace ?? string.Empty,
@@ -154,6 +167,9 @@ public sealed class SessionAnalyzer
                 P99Ms = Math.Round(IntervalUnionCalculator.Percentile(durations, 0.99), 3),
                 TotalExclusiveMs = Math.Round(totalExclusive, 3),
                 TotalParallelOverlapMs = Math.Round(totalOverlap, 3),
+                TotalIterations = totalIterations,
+                AvgIterationMs = avgIterMs,
+                MaxIterationMs = maxIterMs,
                 ExceptionCount = group.Count(e => e.Outcome == ProbeEventOutcome.Faulted),
                 CancellationCount = group.Count(e => e.Outcome == ProbeEventOutcome.Canceled),
                 AvailableProbeTypes = meta?.AvailableProbeTypes ?? []
@@ -170,6 +186,7 @@ public sealed class SessionAnalyzer
             .Select(s => new HotspotEntry
             {
                 ProbeId = s.ProbeId,
+                ProbeKind = s.ProbeKind,
                 Symbol = s.Symbol,
                 Signature = s.Signature,
                 DurationMs = s.TotalElapsedMs,
@@ -181,6 +198,9 @@ public sealed class SessionAnalyzer
                 MeanMs = s.MeanMs,
                 P95Ms = s.P95Ms,
                 MaxMs = s.MaxMs,
+                TotalIterations = s.TotalIterations,
+                AvgIterationMs = s.AvgIterationMs,
+                MaxIterationMs = s.MaxIterationMs,
                 Exceptions = s.ExceptionCount,
                 Cancellations = s.CancellationCount,
                 AvailableProbeTypes = s.AvailableProbeTypes
@@ -316,6 +336,7 @@ public sealed class SessionAnalyzer
             InvocationId = ev.InvocationId,
             ProcessId = ev.ProcessId,
             ProbeId = ev.ProbeId,
+            ProbeKind = meta?.ProbeKind ?? ev.EventType,
             Symbol = meta?.SymbolDisplay ?? ev.ProbeId,
             Signature = meta?.Signature ?? ev.ProbeId,
             File = meta?.RelativeFilePath ?? string.Empty,
@@ -324,6 +345,8 @@ public sealed class SessionAnalyzer
             DurationMs = Math.Round(ev.DurationMs, 3),
             ExclusiveElapsedMs = exclusiveMsByKey[key],
             ParallelOverlapMs = overlapMsByKey[key],
+            IterationCount = ev.IterationCount,
+            MaxIterationMs = ev.MaxIterationMs,
             Outcome = ev.Outcome,
             ExceptionType = ev.ExceptionType,
             ThreadId = ev.ThreadId
@@ -400,9 +423,12 @@ public static class MarkdownReportExporter
         var overlapSuffix = node.ParallelOverlapMs > 0.1
             ? string.Create(CultureInfo.InvariantCulture, $" overlap={node.ParallelOverlapMs:F2}ms")
             : string.Empty;
+        var loopSuffix = node.IterationCount.HasValue
+            ? string.Create(CultureInfo.InvariantCulture, $" iters={node.IterationCount.Value} maxIter={node.MaxIterationMs ?? 0:F2}ms")
+            : string.Empty;
 
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"{prefix}- {node.Symbol} total={node.DurationMs:F2}ms excl={node.ExclusiveElapsedMs:F2}ms{overlapSuffix}{outcomeSuffix} ({node.File}:{node.Line})"));
+            $"{prefix}- {node.Symbol} total={node.DurationMs:F2}ms excl={node.ExclusiveElapsedMs:F2}ms{overlapSuffix}{loopSuffix}{outcomeSuffix} ({node.File}:{node.Line})"));
         foreach (var child in node.Children)
         {
             AppendTreeNode(sb, child, indent + 1);

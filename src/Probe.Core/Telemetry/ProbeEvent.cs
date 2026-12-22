@@ -26,6 +26,8 @@ public sealed class ProbeEvent
     public int ThreadId { get; set; }
     public ProbeEventOutcome Outcome { get; set; }
     public string? ExceptionType { get; set; }
+    public long? IterationCount { get; set; }
+    public double? MaxIterationMs { get; set; }
 }
 
 public sealed class RuntimeProcessStats

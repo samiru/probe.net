@@ -32,6 +32,7 @@ public sealed class ProbeMetadata
     public int EndLine { get; set; }
     public bool IsAsync { get; set; }
     public string ReturnType { get; set; } = string.Empty;
+    public string? Detail { get; set; }
     public string SourceSha256 { get; set; } = string.Empty;
     public List<string> AvailableProbeTypes { get; set; } = [];
 }

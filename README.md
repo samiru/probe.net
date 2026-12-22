@@ -196,9 +196,9 @@ docs/
 
 - **Phase 0 — Technical Feasibility**: Complete
 - **Phase 1 — Working Vertical Slice**: Complete
-- **Phase 2 — Dynamic Probe Control & Local Collector**: Complete (32/32 automated unit & live multi-process IPC integration tests passing; disabled-probe overhead measured at `25.7 ns/call` globally disabled, `55.0 ns/call` selectively disabled, `0 B` allocated)
-- **Phase 3 — Fine-Grained Instrumentation** *(Next)*: `await`, `invocation`, `block`, `statement`, `loop`, `branch`, `counter`, and safe opt-in `value` probes
-- **Phase 4 — Enterprise Application Support**: Multi-project solutions, ASP.NET Core & Blazor code-behind, distributed tracing (`Activity` / W3C / OpenTelemetry), Visual Studio F5 debugging workflow
+- **Phase 2 — Dynamic Probe Control & Local Collector**: Complete (user-scoped named-pipe IPC, multi-process sessions, live probe toggling; disabled-probe overhead `25.7 ns/call` global off, `55.0 ns/call` selective off, `0 B` allocated)
+- **Phase 3 — Fine-Grained Instrumentation**: Complete (`await`, `invocation`, `loop`, `branch`, `block`, `statement`, and `counter` probes with Roslyn `AnalyzeDataFlow` scope validation; 39/39 automated tests passing)
+- **Phase 4 — Enterprise Application Support** *(Next)*: Multi-project solutions, ASP.NET Core & Blazor code-behind, distributed tracing (`Activity` / W3C / OpenTelemetry), Visual Studio F5 debugging workflow
 - **Phase 5 — Advanced Diagnostics**: EventPipe correlation, Razor-generated C# research, Hot Reload study, MCP server, Playwright integration, overhead benchmarks
 
 ---

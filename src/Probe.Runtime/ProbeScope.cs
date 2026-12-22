@@ -71,6 +71,50 @@ public struct ProbeScope : IDisposable
         }
     }
 
+    public static void RecordBranchHit(string probeId) => RecordInstantEvent(probeId, "branch");
+
+    public static void RecordCounter(string probeId) => RecordInstantEvent(probeId, "counter");
+
+    private static void RecordInstantEvent(string probeId, string eventType)
+    {
+        try
+        {
+            if (!ProbeRuntime.IsProbeEnabled(probeId))
+            {
+                return;
+            }
+
+            var parent = ProbeRuntime.CurrentFrame;
+            var invocationId = ProbeRuntime.NextInvocationId();
+            var traceId = ProbeRuntime.ResolveTraceId(parent);
+            var spanId = ProbeRuntime.NextSpanId();
+            var nowUtc = DateTime.UtcNow.Ticks;
+            var ts = Stopwatch.GetTimestamp();
+            var threadId = ProbeRuntime.CaptureThreadId ? Environment.CurrentManagedThreadId : 0;
+
+            var record = new ProbeEventRecord(
+                invocationId,
+                parent?.InvocationId,
+                traceId,
+                spanId,
+                parent?.SpanId,
+                probeId,
+                eventType,
+                nowUtc,
+                ts,
+                ts,
+                threadId,
+                0,
+                null);
+
+            ProbeRuntime.Record(in record);
+        }
+        catch
+        {
+            // Never propagate instrumentation failures into target application code.
+        }
+    }
+
     public void RecordCanceled(OperationCanceledException? exception = null)
     {
         if (!_active)

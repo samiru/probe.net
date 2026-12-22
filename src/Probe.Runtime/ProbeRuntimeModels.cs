@@ -13,7 +13,9 @@ internal readonly record struct ProbeEventRecord(
     long EndTimestamp,
     int ThreadId,
     byte Outcome,
-    string? ExceptionType);
+    string? ExceptionType,
+    long? IterationCount = null,
+    long? MaxIterationTicks = null);
 
 internal sealed class InvocationFrame
 {

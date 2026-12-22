@@ -21,6 +21,7 @@ public sealed class AnalysisReport
 public sealed class HotspotEntry
 {
     public string ProbeId { get; set; } = string.Empty;
+    public string ProbeKind { get; set; } = "method";
     public string Symbol { get; set; } = string.Empty;
     public string Signature { get; set; } = string.Empty;
     public double DurationMs { get; set; }
@@ -32,6 +33,9 @@ public sealed class HotspotEntry
     public double MeanMs { get; set; }
     public double P95Ms { get; set; }
     public double MaxMs { get; set; }
+    public long? TotalIterations { get; set; }
+    public double? AvgIterationMs { get; set; }
+    public double? MaxIterationMs { get; set; }
     public int Exceptions { get; set; }
     public int Cancellations { get; set; }
     public List<string> AvailableProbeTypes { get; set; } = [];
@@ -40,6 +44,7 @@ public sealed class HotspotEntry
 public sealed class SymbolStats
 {
     public string ProbeId { get; set; } = string.Empty;
+    public string ProbeKind { get; set; } = "method";
     public string Symbol { get; set; } = string.Empty;
     public string Signature { get; set; } = string.Empty;
     public string Namespace { get; set; } = string.Empty;
@@ -59,6 +64,9 @@ public sealed class SymbolStats
     public double P99Ms { get; set; }
     public double TotalExclusiveMs { get; set; }
     public double TotalParallelOverlapMs { get; set; }
+    public long? TotalIterations { get; set; }
+    public double? AvgIterationMs { get; set; }
+    public double? MaxIterationMs { get; set; }
     public int ExceptionCount { get; set; }
     public int CancellationCount { get; set; }
     public List<string> AvailableProbeTypes { get; set; } = [];
@@ -69,6 +77,7 @@ public sealed class CallTreeNode
     public long InvocationId { get; set; }
     public int ProcessId { get; set; }
     public string ProbeId { get; set; } = string.Empty;
+    public string ProbeKind { get; set; } = "method";
     public string Symbol { get; set; } = string.Empty;
     public string Signature { get; set; } = string.Empty;
     public string File { get; set; } = string.Empty;
@@ -77,6 +86,8 @@ public sealed class CallTreeNode
     public double DurationMs { get; set; }
     public double ExclusiveElapsedMs { get; set; }
     public double ParallelOverlapMs { get; set; }
+    public long? IterationCount { get; set; }
+    public double? MaxIterationMs { get; set; }
     public ProbeEventOutcome Outcome { get; set; }
     public string? ExceptionType { get; set; }
     public int ThreadId { get; set; }

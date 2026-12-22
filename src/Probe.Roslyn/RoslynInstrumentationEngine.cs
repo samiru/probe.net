@@ -276,7 +276,7 @@ public sealed class RoslynInstrumentationEngine
 
             var semanticModel = compilation.GetSemanticModel(tree);
             var root = tree.GetRoot();
-            var matchedTargets = new Dictionary<MethodDeclarationSyntax, ProbeMetadata>();
+            var matchedSpecs = new Dictionary<MethodDeclarationSyntax, MethodInstrumentationSpec>();
 
             var methods = root.DescendantNodes()
                 .OfType<MethodDeclarationSyntax>()
@@ -309,7 +309,7 @@ public sealed class RoslynInstrumentationEngine
                 var startLine = lineSpan.StartLinePosition.Line + 1;
                 var endLine = lineSpan.EndLinePosition.Line + 1;
 
-                var matchingSelector = FindMatchingSelector(
+                var matchingSelectors = FindAllMatchingSelectors(
                     plan.Targets,
                     projectName,
                     assemblyName,
@@ -323,24 +323,8 @@ public sealed class RoslynInstrumentationEngine
                     startLine,
                     endLine);
 
-                if (matchingSelector is null)
+                if (matchingSelectors.Count == 0)
                 {
-                    continue;
-                }
-
-                // Only method probes are rewritten in Phase 1; warn if other probe kinds were requested without method.
-                var wantsMethod = matchingSelector.Probes.Any(p => p.Equals(ProbeKindNames.Method, StringComparison.OrdinalIgnoreCase));
-                if (!wantsMethod)
-                {
-                    manifest.Skipped.Add(new SkippedTarget
-                    {
-                        Project = projectName,
-                        SymbolDisplay = signature,
-                        FilePath = relativePath,
-                        Line = startLine,
-                        ReasonCode = "ProbeKindNotYetImplemented",
-                        Reason = $"Selector requested [{string.Join(", ", matchingSelector.Probes)}] without 'method'; fine-grained probes are scheduled for Phase 3."
-                    });
                     continue;
                 }
 
@@ -360,6 +344,49 @@ public sealed class RoslynInstrumentationEngine
                 }
 
                 fileSha ??= ChecksumUtility.ComputeSha256(tree.GetText().ToString());
+                var spec = new MethodInstrumentationSpec
+                {
+                    Method = method,
+                    Symbol = symbol,
+                    ProjectName = projectName,
+                    AssemblyName = assemblyName,
+                    Namespace = ns,
+                    FullTypeName = fullTypeName,
+                    ShortTypeName = containingType.Name,
+                    Signature = signature,
+                    FilePath = filePath,
+                    RelativeFilePath = relativePath,
+                    FileSha256 = fileSha,
+                    AvailableProbeTypes = eligibility.AvailableProbeTypes
+                };
+
+                foreach (var selector in matchingSelectors)
+                {
+                    foreach (var probeKind in selector.Probes)
+                    {
+                        if (!ProbeKindNames.ImplementedInCurrentPhase.Contains(probeKind))
+                        {
+                            manifest.Skipped.Add(new SkippedTarget
+                            {
+                                Project = projectName,
+                                SymbolDisplay = signature,
+                                FilePath = relativePath,
+                                Line = startLine,
+                                ReasonCode = "ProbeKindNotYetImplemented",
+                                Reason = $"Probe type '{probeKind}' is scheduled for a later phase and was skipped."
+                            });
+                            continue;
+                        }
+
+                        spec.AddRequest(probeKind, selector.Lines, selector.ProbeId);
+                    }
+                }
+
+                if (spec.RequestedKinds.Count == 0)
+                {
+                    continue;
+                }
+
                 if (!string.IsNullOrEmpty(filePath) && !checksumMap.ContainsKey(filePath))
                 {
                     checksumMap[filePath] = new SourceFileChecksum
@@ -370,50 +397,35 @@ public sealed class RoslynInstrumentationEngine
                     };
                 }
 
-                probeCounter++;
-                var probeId = !string.IsNullOrWhiteSpace(matchingSelector.ProbeId)
-                    ? matchingSelector.ProbeId
-                    : $"p-{probeCounter:D4}";
-
-                var metadata = new ProbeMetadata
-                {
-                    ProbeId = probeId,
-                    ProbeKind = ProbeKindNames.Method,
-                    Project = projectName,
-                    Assembly = assemblyName,
-                    Namespace = ns,
-                    Type = fullTypeName,
-                    Method = symbol.Name,
-                    SymbolDisplay = $"{containingType.Name}.{symbol.Name}",
-                    Signature = signature,
-                    FilePath = filePath,
-                    RelativeFilePath = relativePath,
-                    StartLine = startLine,
-                    EndLine = endLine,
-                    IsAsync = symbol.IsAsync,
-                    ReturnType = symbol.ReturnType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
-                    SourceSha256 = fileSha,
-                    AvailableProbeTypes = eligibility.AvailableProbeTypes
-                };
-
-                matchedTargets[method] = metadata;
-                manifest.Probes.Add(metadata);
+                matchedSpecs[method] = spec;
             }
 
-            if (matchedTargets.Count == 0)
+            if (matchedSpecs.Count == 0)
             {
                 continue;
             }
 
-            var rewriter = new MethodProbeRewriter(semanticModel, matchedTargets, filePath);
+            var localCounter = probeCounter;
+            var rewriter = new CompositeProbeRewriter(
+                semanticModel,
+                matchedSpecs,
+                manifest,
+                explicitId =>
+                {
+                    localCounter++;
+                    return !string.IsNullOrWhiteSpace(explicitId) ? explicitId : $"p-{localCounter:D4}";
+                });
+
             var newRoot = rewriter.Visit(root);
-            if (newRoot is null || rewriter.RewrittenCount == 0)
+            probeCounter = localCounter;
+
+            if (newRoot is null || rewriter.InsertedProbeCount == 0)
             {
                 continue;
             }
 
             var newTree = tree.WithRootAndOptions(newRoot, tree.Options);
-            treeReplacements.Add((tree, newTree, filePath, relativePath, rewriter.RewrittenCount));
+            treeReplacements.Add((tree, newTree, filePath, relativePath, rewriter.RewrittenMethodCount));
         }
 
         if (treeReplacements.Count == 0)
@@ -465,7 +477,7 @@ public sealed class RoslynInstrumentationEngine
             : Path.GetFullPath(Path.Combine(baseDirectory, solutionPath));
     }
 
-    private static TargetSelector? FindMatchingSelector(
+    private static List<TargetSelector> FindAllMatchingSelectors(
         IReadOnlyList<TargetSelector> selectors,
         string projectName,
         string assemblyName,
@@ -479,6 +491,7 @@ public sealed class RoslynInstrumentationEngine
         int startLine,
         int endLine)
     {
+        var matches = new List<TargetSelector>();
         foreach (var selector in selectors)
         {
             if (!string.IsNullOrWhiteSpace(selector.Project) &&
@@ -543,10 +556,10 @@ public sealed class RoslynInstrumentationEngine
                 continue;
             }
 
-            return selector;
+            matches.Add(selector);
         }
 
-        return null;
+        return matches;
     }
 
     private static bool IsExcluded(
