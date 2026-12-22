@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "session": "investigate-enterprise-blazor-api",
+  "solution": "Probe.Sample.Enterprise.sln",
+  "targets": [
+    {
+      "project": "Probe.Sample.Blazor",
+      "namespace": "Probe.Sample.Blazor.*",
+      "probes": ["method"]
+    },
+    {
+      "project": "Probe.Sample.Blazor",
+      "type": "Probe.Sample.Blazor.Components.Pages.EventHistory",
+      "method": "RefreshBatchAsync",
+      "probes": ["loop", "invocation"]
+    },
+    {
+      "project": "Probe.Sample.Api",
+      "namespace": "Probe.Sample.Api.Services",
+      "probes": ["method"]
+    }
+  ],
+  "exclude": ["*.Tests", "*.Designer.cs"],
+  "options": {
+    "captureArguments": false,
+    "captureReturnValues": false,
+    "captureExceptions": true,
+    "captureThreadId": true,
+    "captureTimestamp": true
+  }
+}

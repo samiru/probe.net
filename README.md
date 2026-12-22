@@ -139,7 +139,8 @@ Plans follow [schemas/instrumentation-plan.schema.json](schemas/instrumentation-
 | `probe symbols --project <path\|name> [--solution <path>] [--json]` | List methods, signatures, locations, and eligibility |
 | `probe plan validate <plan.json> [--json]` | Validate plan schema, selectors, and options |
 | `probe plan preview <plan.json> [--json]` | Preview matched probes and skipped constructs without writing files |
-| `probe instrument <plan.json> [--workspace <dir>] [--json]` | Rewrite selected targets into an isolated workspace |
+| `probe instrument <plan.json> [--workspace <dir>] [--vs-profile] [--pipe <prefix>] [--json]` | Rewrite selected targets into an isolated workspace (optionally patching isolated VS launch profiles) |
+| `probe prepare-vs [--workspace <dir>] [--session <id>] [--pipe <prefix>] [--json]` | Prepare an isolated workspace for Visual Studio F5 debugging (Workflow B) |
 | `probe build [--workspace <dir>] [--session <id>] [--json]` | Compile isolated workspace with portable PDBs and staleness checks |
 | `probe run [--workspace <dir>] [--scenario <label>] [--pipe <prefix>\|--attach] [--json] -- <args>` | Launch instrumented binary standalone or attached to a live collector |
 | `probe collect start\|stop\|pause\|resume\|clear\|mark\|status\|processes [--pipe <prefix>] [--json]` | Control the local user-scoped multi-process telemetry collector |
@@ -197,9 +198,9 @@ docs/
 - **Phase 0 — Technical Feasibility**: Complete
 - **Phase 1 — Working Vertical Slice**: Complete
 - **Phase 2 — Dynamic Probe Control & Local Collector**: Complete (user-scoped named-pipe IPC, multi-process sessions, live probe toggling; disabled-probe overhead `25.7 ns/call` global off, `55.0 ns/call` selective off, `0 B` allocated)
-- **Phase 3 — Fine-Grained Instrumentation**: Complete (`await`, `invocation`, `loop`, `branch`, `block`, `statement`, and `counter` probes with Roslyn `AnalyzeDataFlow` scope validation; 39/39 automated tests passing)
-- **Phase 4 — Enterprise Application Support** *(Next)*: Multi-project solutions, ASP.NET Core & Blazor code-behind, distributed tracing (`Activity` / W3C / OpenTelemetry), Visual Studio F5 debugging workflow
-- **Phase 5 — Advanced Diagnostics**: EventPipe correlation, Razor-generated C# research, Hot Reload study, MCP server, Playwright integration, overhead benchmarks
+- **Phase 3 — Fine-Grained Instrumentation**: Complete (`await`, `invocation`, `loop`, `branch`, `block`, `statement`, and `counter` probes with Roslyn `AnalyzeDataFlow` scope validation)
+- **Phase 4 — Enterprise Application Support**: Complete (multi-project `Probe.Sample.Enterprise.sln`, Blazor Server code-behind diagnostics, W3C `Activity`/`ActivitySource` distributed HTTP tracing, Visual Studio F5 workflow; 43/43 automated tests passing)
+- **Phase 5 — Advanced Diagnostics** *(Next)*: EventPipe correlation, Razor-generated C# research, Hot Reload study, MCP server, Playwright integration, overhead benchmarks
 
 ---
 
@@ -213,4 +214,5 @@ docs/
 - [docs/cli.md](docs/cli.md) — CLI reference and environment variables
 - [docs/instrumentation.md](docs/instrumentation.md) — Roslyn rewriting rules and skipped constructs
 - [docs/agent-workflow.md](docs/agent-workflow.md) — Iterative AI agent investigation walkthrough
+- [docs/visual-studio.md](docs/visual-studio.md) — Visual Studio F5 debugging workflow (Workflow B)
 - [docs/limitations.md](docs/limitations.md) — Current scope boundaries and measurement semantics

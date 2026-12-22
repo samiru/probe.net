@@ -10,6 +10,12 @@ namespace Probe.Runtime;
 
 public static class ProbeRuntime
 {
+    /// <summary>
+    /// Standard .NET ActivitySource for seamless OpenTelemetry and W3C Trace Context integration.
+    /// Applications with OpenTelemetry enabled can subscribe via AddSource("Probe.Runtime").
+    /// </summary>
+    public static readonly ActivitySource ActivitySource = new("Probe.Runtime", "0.4.0");
+
     private static readonly object LifecycleLock = new();
     private static readonly AsyncLocal<InvocationFrame?> CurrentFrameLocal = new();
     private static readonly ConcurrentDictionary<string, bool> ProbeOverrides = new(StringComparer.Ordinal);
@@ -20,6 +26,7 @@ public static class ProbeRuntime
     private static volatile bool _allowListMode;
     private static volatile bool _captureExceptions = true;
     private static volatile bool _captureThreadId = true;
+    private static volatile bool _enableActivityPropagation = true;
 
     private static volatile string _sessionId = "default";
     private static string? _outputPath;
@@ -50,6 +57,7 @@ public static class ProbeRuntime
 
     internal static bool CaptureExceptions => _captureExceptions;
     internal static bool CaptureThreadId => _captureThreadId;
+    internal static bool EnableActivityPropagation => _enableActivityPropagation;
 
     public static bool IsEnabled
     {
@@ -284,6 +292,7 @@ public static class ProbeRuntime
         _enabled = options.Enabled;
         _captureExceptions = options.CaptureExceptions;
         _captureThreadId = options.CaptureThreadId;
+        _enableActivityPropagation = options.EnableActivityPropagation;
         _startedUtc = DateTime.UtcNow;
         _processId = Environment.ProcessId;
         _inMemorySink = inMemorySink;
@@ -639,6 +648,7 @@ public static class ProbeRuntime
 
         var captureExceptions = ParseBoolEnv("PROBE_CAPTURE_EXCEPTIONS", defaultValue: true);
         var captureThreadId = ParseBoolEnv("PROBE_CAPTURE_THREAD_ID", defaultValue: true);
+        var enableActivityPropagation = ParseBoolEnv("PROBE_ACTIVITY_PROPAGATION", defaultValue: true);
 
         var disabledList = SplitCsvEnv("PROBE_DISABLED_PROBES");
         var enabledOnlyList = SplitCsvEnv("PROBE_ENABLED_PROBES");
@@ -654,6 +664,7 @@ public static class ProbeRuntime
             BufferCapacity = capacity,
             CaptureExceptions = captureExceptions,
             CaptureThreadId = captureThreadId,
+            EnableActivityPropagation = enableActivityPropagation,
             InitiallyDisabledProbes = disabledList,
             InitiallyEnabledProbesOnly = enabledOnlyList
         };

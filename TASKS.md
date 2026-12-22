@@ -10,26 +10,27 @@
 
 ## Phase 2 — Dynamic Probe Control & Local Collector (Complete — commit `efde2ee`)
 
-- [x] **T2.1–T2.7**: User-scoped dual named-pipe IPC (`PipeOptions.CurrentUserOnly`), `hello_ack` atomic startup sync, multi-process collector server/client, `probe collect`, `probe probes`, `probe timeline`, `probe compare`, disabled-probe overhead measurement (`25.7 ns/call` global off, `55.0 ns/call` selective off, `0 B` allocated).
+- [x] **T2.1–T2.7**: User-scoped dual named-pipe IPC (`PipeOptions.CurrentUserOnly`), `hello_ack` atomic startup sync, multi-process collector server/client, `probe collect`, `probe probes`, `probe timeline`, `probe compare`, disabled-probe overhead measurement.
 
-## Phase 3 — Fine-Grained Instrumentation (Complete)
+## Phase 3 — Fine-Grained Instrumentation (Complete — commit `28b4951`)
 
-- [x] **T3.1 Implement `await` probes**
-  - Acceptance: Preserves `ConfigureAwait`, cancellation, exceptions, evaluation order, synchronization context, and `ValueTask` single-consumption; skips complex embedded awaits (`ComplexAwaitContext`).
-- [x] **T3.2 Implement `invocation` probes**
-  - Acceptance: Zero closure/delegate allocations; skips `out var`/pattern-declaring statements (`DeclaresOutOrPatternVariable`).
-- [x] **T3.3 Implement `block` and `statement` probes**
-  - Acceptance: Roslyn `AnalyzeDataFlow` scope/lifetime validation (`BlockVariableEscapesScope`, `BlockUsingLifetime`); explicit statement selection only.
-- [x] **T3.4 Implement `loop` probes (`for`, `foreach`, `while`, `do-while`)**
-  - Acceptance: `ProbeLoopScope` emits exactly one aggregated event per loop execution (`IterationCount`, total elapsed, `AvgIterationMs`, `MaxIterationMs`) preserving `continue`, `break`, `return`, and exceptions.
-- [x] **T3.5 Implement `branch` and `counter` probes**
-  - Acceptance: Lightweight `RecordBranchHit` / `RecordCounter` across `if`, `else if`, `else`, `switch` cases, and method/line counters.
-- [x] **T3.6 Verify with unit tests & end-to-end iterative drill-down test on `Probe.Sample.Api`**
-  - Acceptance: `Probe.Roslyn.Tests` (11/11), `Probe.IntegrationTests` (5/5), `Probe.Core.Tests` (15/15), `Probe.Runtime.Tests` (8/8) — 39/39 passed, 0 warnings.
+- [x] **T3.1–T3.6**: `await`, `invocation`, `loop` (`ProbeLoopScope`), `branch`, `block` (`AnalyzeDataFlow` scope validation), `statement`, and `counter` probes.
 
-## Phase 4 — Enterprise Application Support (Next)
+## Phase 4 — Enterprise Application Support (Complete)
 
-- [ ] **T4.1 Multi-project solution instrumentation & cross-project reference handling**
-- [ ] **T4.2 ASP.NET Core & Blazor Server code-behind lifecycle instrumentation (`samples/Probe.Sample.Blazor`)**
-- [ ] **T4.3 Distributed tracing correlation via `System.Diagnostics.Activity` / W3C Trace Context / OpenTelemetry**
-- [ ] **T4.4 Visual Studio debugging workflow (Workflow B: isolated `.sln` + F5 + live collector attachment)**
+- [x] **T4.1 Multi-project solution instrumentation (`samples/Probe.Sample.Enterprise.sln`)**
+  - Acceptance: Inspects, instruments, builds, and collects across multi-project `.sln` (`Probe.Sample.Blazor` + `Probe.Sample.Api`) without modifying original source files.
+- [x] **T4.2 Blazor Server code-behind lifecycle instrumentation & diagnostics (`samples/Probe.Sample.Blazor`)**
+  - Acceptance: Instruments `EventHistory.razor.cs` (`OnInitializedAsync`, `OnParametersSetAsync`, `OnAfterRenderAsync`, `RefreshBatchAsync` / `StateHasChanged` calls); `BlazorDiagnosticsAnalyzer` detects `RepeatedParameterProcessing`, `DuplicateLifecycleDataLoading`, `ExcessiveRenderRequests` and notes browser-paint boundary.
+- [x] **T4.3 Distributed tracing via `Activity` / `ActivitySource` / W3C Trace Context / OpenTelemetry**
+  - Acceptance: `ProbeRuntime.ActivitySource` integrates with OpenTelemetry listeners; `ProbeScope` propagates standard W3C `traceparent` over `HttpClient` to ASP.NET Core; `SessionAnalyzer` stitches cross-process spans and reports `DistributedTraces`.
+- [x] **T4.4 Visual Studio F5 debugging workflow (Workflow B)**
+  - Acceptance: `probe instrument --vs-profile` / `probe prepare-vs` patches isolated `Properties/launchSettings.json` with `"Probe.NET (Instrumented)"` profile without touching original repo; documented in `docs/visual-studio.md`.
+
+## Phase 5 — Advanced Diagnostics & Ecosystem (Next)
+
+- [ ] **T5.1 EventPipe correlation (CPU sampling, GC, allocation sampling, lock contention, thread pool)**
+- [ ] **T5.2 Performance benchmark suite (`tests/Probe.Benchmarks`) with published measured overhead**
+- [ ] **T5.3 Razor-generated `.g.cs` instrumentation research & Hot Reload feasibility**
+- [ ] **T5.4 MCP server interface over Probe application services**
+- [ ] **T5.5 Playwright browser-paint correlation hook**

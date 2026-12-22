@@ -89,3 +89,11 @@
   - For line-range `block` probes, validate variable lifetimes via `SemanticModel.AnalyzeDataFlow` and skip if any declared local escapes (`BlockVariableEscapesScope`) or if `using var` disposal would be shortened (`BlockUsingLifetime`).
   - For `loop` probes (`for`, `foreach`, `while`, `do-while`), use stack-allocated `ProbeLoopScope` (`BeginIteration` / `EndIteration` in `try/finally`) to emit exactly **one** aggregated event per loop execution (`IterationCount`, total elapsed, `MaxIterationMs`), preserving `continue`, `break`, `return`, and exceptions.
 - **Trade-offs**: Strictly preserves C# semantics and avoids per-iteration event storms, intentionally skipping ambiguous sub-expression awaits rather than risking behavioral changes.
+
+## ADR-012: Standard `Activity` / `ActivitySource` W3C Propagation and Cross-Process Stitching
+- **Context**: Enterprise Blazor -> HTTP -> API investigations require correlating spans across processes without introducing external OpenTelemetry package dependencies into `Probe.Runtime` and without leaking internal diagnostic headers to untrusted external services.
+- **Decision**:
+  - Expose `ProbeRuntime.ActivitySource` (`"Probe.Runtime"`) so apps already running OpenTelemetry can subscribe via `.AddSource("Probe.Runtime")`.
+  - When `EnableActivityPropagation` is active, `ProbeScope.Enter` starts a W3C `Activity` (via `ActivitySource` if listened to, or lightweight local `Activity` for `method` scopes) so .NET's built-in `HttpClient` `DiagnosticsHandler` propagates ONLY standard W3C `traceparent` headers and ASP.NET Core parses incoming `traceparent` into `Activity.Current`.
+  - On cross-process entry spans, `ProbeScope` records `TraceId` and remote `ParentSpanId` from `Activity.Current`. `SessionAnalyzer` stitches cross-process child spans by `(TraceId, ParentSpanId)`, keeps monotonic exclusive-time subtraction strictly same-process to avoid cross-process clock skew, and surfaces `DistributedTraces` with explicit remote visibility notes.
+- **Trade-offs**: Zero external dependencies in `Probe.Runtime`, standards-compliant W3C propagation, automatic OpenTelemetry compatibility, and honest visibility boundaries.

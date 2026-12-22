@@ -343,4 +343,49 @@ public sealed class ProbeRuntimeTests : IDisposable
         Assert.True(nsGlobal < 500, $"Expected globally disabled probe < 500 ns/call, got {nsGlobal:F1} ns");
         Assert.True(nsSel < 2000, $"Expected selectively disabled probe < 2000 ns/call, got {nsSel:F1} ns");
     }
+
+    [Fact]
+    public void ActivitySource_OpenTelemetryListener_ReceivesW3CActivitiesFromProbeScope()
+    {
+        var started = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Probe.Runtime",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStarted = a => started.Add(a)
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var records = new ConcurrentBag<ProbeEventRecord>();
+        ProbeRuntime.ConfigureInMemoryForTesting(
+            new ProbeRuntimeOptions
+            {
+                SessionId = "otel-test",
+                Enabled = true,
+                EnableActivityPropagation = true
+            },
+            r => records.Add(r));
+
+        using (ProbeScope.Enter("p-parent-act"))
+        {
+            var outer = Activity.Current;
+            Assert.NotNull(outer);
+            using (ProbeScope.Enter("p-child-act"))
+            {
+                var inner = Activity.Current;
+                Assert.NotNull(inner);
+                Assert.Equal(outer!.TraceId, inner!.TraceId);
+                Assert.Equal(outer.SpanId, inner.ParentSpanId);
+            }
+        }
+
+        ProbeRuntime.FlushAndShutdown();
+
+        Assert.Equal(2, started.Count);
+        Assert.Contains(started, a => a.OperationName == "p-parent-act");
+        Assert.Contains(started, a => a.OperationName == "p-child-act");
+        var evs = records.ToList();
+        Assert.Equal(2, evs.Count);
+        Assert.Equal(evs[0].TraceId, evs[1].TraceId);
+    }
 }

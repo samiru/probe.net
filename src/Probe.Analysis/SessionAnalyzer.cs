@@ -35,8 +35,9 @@ public sealed class SessionAnalyzer
             quality.Notes.Add("Original source files have changed since this session was instrumented.");
         }
 
-        // Index events by (ProcessId, InvocationId)
+        // Index events by (ProcessId, InvocationId) and by (TraceId, SpanId) for cross-process W3C stitching
         var eventByKey = new Dictionary<(int ProcessId, long InvocationId), ProbeEvent>();
+        var eventByTraceSpan = new Dictionary<(string TraceId, string SpanId), ProbeEvent>();
         var childrenByParent = new Dictionary<(int ProcessId, long InvocationId), List<ProbeEvent>>();
 
         foreach (var ev in events)
@@ -54,6 +55,11 @@ public sealed class SessionAnalyzer
             var key = (ev.ProcessId, ev.InvocationId);
             eventByKey[key] = ev;
 
+            if (!string.IsNullOrEmpty(ev.TraceId) && !string.IsNullOrEmpty(ev.SpanId))
+            {
+                eventByTraceSpan[(ev.TraceId, ev.SpanId)] = ev;
+            }
+
             if (ev.ParentInvocationId.HasValue)
             {
                 var parentKey = (ev.ProcessId, ev.ParentInvocationId.Value);
@@ -66,13 +72,32 @@ public sealed class SessionAnalyzer
             }
         }
 
-        // Identify roots and orphan spans
+        // Identify roots, cross-process W3C child links, and orphan spans
         var rootEvents = new List<ProbeEvent>();
+        var crossProcessLinksByTrace = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var ev in events)
         {
             if (!ev.ParentInvocationId.HasValue)
             {
-                rootEvents.Add(ev);
+                // Attempt W3C cross-process parent linkage via (TraceId, ParentSpanId)
+                if (!string.IsNullOrEmpty(ev.TraceId) &&
+                    !string.IsNullOrEmpty(ev.ParentSpanId) &&
+                    eventByTraceSpan.TryGetValue((ev.TraceId, ev.ParentSpanId), out var remoteParent) &&
+                    remoteParent.ProcessId != ev.ProcessId)
+                {
+                    var remoteKey = (remoteParent.ProcessId, remoteParent.InvocationId);
+                    if (!childrenByParent.TryGetValue(remoteKey, out var list))
+                    {
+                        list = [];
+                        childrenByParent[remoteKey] = list;
+                    }
+                    list.Add(ev);
+                    crossProcessLinksByTrace[ev.TraceId] = crossProcessLinksByTrace.GetValueOrDefault(ev.TraceId) + 1;
+                }
+                else
+                {
+                    rootEvents.Add(ev);
+                }
             }
             else if (!eventByKey.ContainsKey((ev.ProcessId, ev.ParentInvocationId.Value)))
             {
@@ -96,9 +121,13 @@ public sealed class SessionAnalyzer
             var freq = ev.TimestampFrequency > 0 ? (double)ev.TimestampFrequency : 10_000_000.0;
 
             childrenByParent.TryGetValue(key, out var directChildren);
+            // Only subtract same-process direct children via monotonic ticks so cross-process
+            // clocks/frequencies never skew exclusive elapsed time.
             var childIntervals = directChildren is null
                 ? Enumerable.Empty<(long Start, long End)>()
-                : directChildren.Select(c => (c.StartTimestamp, c.EndTimestamp));
+                : directChildren
+                    .Where(c => c.ProcessId == ev.ProcessId)
+                    .Select(c => (c.StartTimestamp, c.EndTimestamp));
 
             var union = IntervalUnionCalculator.Compute(ev.StartTimestamp, ev.EndTimestamp, childIntervals);
             exclusiveMsByKey[key] = Math.Round(union.ExclusiveTicks * 1000.0 / freq, 4);
@@ -207,6 +236,30 @@ public sealed class SessionAnalyzer
             })
             .ToList();
 
+        // Build distributed trace summaries for traces spanning multiple processes
+        var distributedTraces = events
+            .Where(e => !string.IsNullOrEmpty(e.TraceId))
+            .GroupBy(e => e.TraceId, StringComparer.Ordinal)
+            .Select(g =>
+            {
+                var pids = g.Select(e => e.ProcessId).Distinct().OrderBy(p => p).ToList();
+                var minT = g.Min(e => e.StartUtcTicks);
+                var maxT = g.Max(e => e.StartUtcTicks + (long)(e.DurationMs * TimeSpan.TicksPerMillisecond));
+                return new DistributedTraceSummary
+                {
+                    TraceId = g.Key,
+                    ProcessIds = pids,
+                    SpanCount = g.Count(),
+                    DurationMs = Math.Round(Math.Max(0, (maxT - minT) / (double)TimeSpan.TicksPerMillisecond), 3),
+                    CrossProcessLinks = crossProcessLinksByTrace.GetValueOrDefault(g.Key)
+                };
+            })
+            .Where(t => t.ProcessIds.Count > 1)
+            .OrderByDescending(t => t.DurationMs)
+            .ToList();
+
+        var blazorDiagnostics = BlazorDiagnosticsAnalyzer.Analyze(manifest, symbolStatsList, callTree);
+
         return new AnalysisReport
         {
             Session = metadata?.SessionId ?? manifest.Session,
@@ -217,6 +270,8 @@ public sealed class SessionAnalyzer
             Symbols = symbolStatsList,
             CallTree = callTree,
             Markers = markers?.ToList() ?? [],
+            DistributedTraces = distributedTraces,
+            BlazorDiagnostics = blazorDiagnostics,
             Quality = quality
         };
     }
@@ -326,7 +381,8 @@ public sealed class SessionAnalyzer
         Dictionary<(int, long), double> exclusiveMsByKey,
         Dictionary<(int, long), double> overlapMsByKey,
         int currentDepth,
-        int maxDepth)
+        int maxDepth,
+        int? parentProcessId = null)
     {
         probeMap.TryGetValue(ev.ProbeId, out var meta);
         var key = (ev.ProcessId, ev.InvocationId);
@@ -335,6 +391,9 @@ public sealed class SessionAnalyzer
         {
             InvocationId = ev.InvocationId,
             ProcessId = ev.ProcessId,
+            TraceId = ev.TraceId,
+            SpanId = ev.SpanId,
+            IsCrossProcessChild = parentProcessId.HasValue && parentProcessId.Value != ev.ProcessId,
             ProbeId = ev.ProbeId,
             ProbeKind = meta?.ProbeKind ?? ev.EventType,
             Symbol = meta?.SymbolDisplay ?? ev.ProbeId,
@@ -354,7 +413,7 @@ public sealed class SessionAnalyzer
 
         if (currentDepth < maxDepth && childrenByParent.TryGetValue(key, out var children))
         {
-            foreach (var child in children.OrderBy(c => c.StartTimestamp).ThenBy(c => c.InvocationId))
+            foreach (var child in children.OrderBy(c => c.StartUtcTicks).ThenBy(c => c.StartTimestamp).ThenBy(c => c.InvocationId))
             {
                 node.Children.Add(BuildTreeNode(
                     child,
@@ -364,7 +423,8 @@ public sealed class SessionAnalyzer
                     exclusiveMsByKey,
                     overlapMsByKey,
                     currentDepth + 1,
-                    maxDepth));
+                    maxDepth,
+                    ev.ProcessId));
             }
         }
 
@@ -411,6 +471,31 @@ public static class MarkdownReportExporter
         }
         sb.AppendLine("```");
 
+        if (report.DistributedTraces.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("## Distributed Traces");
+            sb.AppendLine();
+            foreach (var dt in report.DistributedTraces)
+            {
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                    $"- Trace `{dt.TraceId}`: PIDs=[{string.Join(", ", dt.ProcessIds)}], spans={dt.SpanCount}, crossProcessLinks={dt.CrossProcessLinks}, duration={dt.DurationMs:F2}ms"));
+            }
+        }
+
+        if (report.BlazorDiagnostics is not null)
+        {
+            sb.AppendLine();
+            sb.AppendLine("## Blazor Diagnostics");
+            sb.AppendLine();
+            sb.AppendLine($"> {report.BlazorDiagnostics.RenderBoundaryNote}");
+            sb.AppendLine();
+            foreach (var f in report.BlazorDiagnostics.Findings)
+            {
+                sb.AppendLine($"- **[{f.Kind}]** `{f.Symbol}` ({f.File}:{f.Line}): {f.Detail}");
+            }
+        }
+
         return sb.ToString();
     }
 
@@ -427,8 +512,12 @@ public static class MarkdownReportExporter
             ? string.Create(CultureInfo.InvariantCulture, $" iters={node.IterationCount.Value} maxIter={node.MaxIterationMs ?? 0:F2}ms")
             : string.Empty;
 
+        var crossProcSuffix = node.IsCrossProcessChild
+            ? $" [remote pid={node.ProcessId}]"
+            : string.Empty;
+
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"{prefix}- {node.Symbol} total={node.DurationMs:F2}ms excl={node.ExclusiveElapsedMs:F2}ms{overlapSuffix}{loopSuffix}{outcomeSuffix} ({node.File}:{node.Line})"));
+            $"{prefix}- {node.Symbol} total={node.DurationMs:F2}ms excl={node.ExclusiveElapsedMs:F2}ms{overlapSuffix}{loopSuffix}{crossProcSuffix}{outcomeSuffix} ({node.File}:{node.Line})"));
         foreach (var child in node.Children)
         {
             AppendTreeNode(sb, child, indent + 1);

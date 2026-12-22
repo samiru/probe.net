@@ -23,7 +23,9 @@ probe plan validate plan.json --json
 probe plan preview plan.json --json
 
 # Create isolated instrumented workspace (original Git tree untouched)
-probe instrument plan.json [--workspace <dir>] --json
+# Pass --vs-profile to also generate Visual Studio F5 launch profiles in the isolated workspace
+probe instrument plan.json [--workspace <dir>] [--vs-profile] [--pipe <prefix>] --json
+probe prepare-vs [--workspace <dir>] [--session <id>] [--pipe <prefix>] --json
 
 # Build isolated workspace with portable PDBs
 probe build [--workspace <dir>] [--session <name>] [--no-restore] --json

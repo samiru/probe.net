@@ -36,13 +36,13 @@ Deliver an end-to-end CLI pipeline producing real measurements from a sample app
 - [x] Branch (`if`/`else if`/`else`/`switch`) and counter probes
 - [x] Multi-selector merging per method for iterative drill-down plans
 
-## Phase 4 — Enterprise Application Support (Next)
-- Multi-project solution graphs, linked files, multi-targeting, conditional compilation
-- ASP.NET Core middleware/endpoint correlation and Blazor code-behind lifecycle instrumentation (`samples/Probe.Sample.Blazor`)
-- Distributed tracing via `System.Diagnostics.Activity` and W3C Trace Context / OpenTelemetry integration
-- Visual Studio debugging workflow (Workflow B: open isolated solution, F5, attach collector)
+## Phase 4 — Enterprise Application Support (Complete)
+- [x] Multi-project solution instrumentation (`samples/Probe.Sample.Enterprise.sln`)
+- [x] ASP.NET Core & Blazor Server code-behind lifecycle instrumentation + `BlazorDiagnosticsAnalyzer` (`samples/Probe.Sample.Blazor`)
+- [x] Distributed tracing via `System.Diagnostics.Activity`, `ActivitySource("Probe.Runtime")`, W3C `traceparent`, and cross-process trace stitching
+- [x] Visual Studio F5 debugging workflow (`probe instrument --vs-profile`, `probe prepare-vs`, `docs/visual-studio.md`)
 
-## Phase 5 — Advanced Diagnostics & Ecosystem
+## Phase 5 — Advanced Diagnostics & Ecosystem (Next)
 - EventPipe correlation (CPU sampling, GC, allocations, lock contention, thread pool)
 - Razor-generated `.g.cs` instrumentation research
 - Hot Reload feasibility study

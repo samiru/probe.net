@@ -51,6 +51,7 @@ public sealed class ProbeRuntimeOptions
     public int BufferCapacity { get; set; } = 65536;
     public bool CaptureExceptions { get; set; } = true;
     public bool CaptureThreadId { get; set; } = true;
+    public bool EnableActivityPropagation { get; set; } = true;
     public IReadOnlyCollection<string>? InitiallyDisabledProbes { get; set; }
     public IReadOnlyCollection<string>? InitiallyEnabledProbesOnly { get; set; }
 }

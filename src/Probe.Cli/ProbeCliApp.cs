@@ -58,6 +58,7 @@ public sealed class ProbeCliApp
                 "symbols" => await HandleSymbolsAsync(parsed, jsonMode, cancellationToken),
                 "plan" => await HandlePlanAsync(parsed, jsonMode, cancellationToken),
                 "instrument" => await HandleInstrumentAsync(parsed, jsonMode, cancellationToken),
+                "prepare-vs" => HandlePrepareVs(parsed, jsonMode),
                 "build" => await HandleBuildAsync(parsed, jsonMode, cancellationToken),
                 "run" => await HandleRunAsync(parsed, jsonMode, cancellationToken),
                 "collect" => await HandleCollectAsync(parsed, jsonMode, cancellationToken),
@@ -266,6 +267,12 @@ public sealed class ProbeCliApp
             return ExitCodes.BuildOrCompilationError;
         }
 
+        VisualStudioPrepResult? vsPrep = null;
+        if (parsed.HasFlag("--vs-profile"))
+        {
+            vsPrep = VisualStudioWorkflowPreparer.PrepareForVisualStudio(result.State, parsed.GetOption("--pipe"));
+        }
+
         if (jsonMode)
         {
             WriteJson(new
@@ -277,6 +284,7 @@ public sealed class ProbeCliApp
                 manifestPath = result.State.ManifestPath,
                 instrumentedProbes = result.Manifest.Probes.Count,
                 skippedTargets = result.Manifest.Skipped.Count,
+                visualStudio = vsPrep,
                 warnings = result.Warnings
             });
             return ExitCodes.Success;
@@ -286,10 +294,34 @@ public sealed class ProbeCliApp
         _stdout.WriteLine($"  Session: {result.State.Session}");
         _stdout.WriteLine($"  Probes inserted: {result.Manifest.Probes.Count}");
         _stdout.WriteLine($"  Skipped targets: {result.Manifest.Skipped.Count}");
+        if (vsPrep is not null)
+        {
+            _stdout.WriteLine($"  Visual Studio launch profiles updated: {vsPrep.UpdatedLaunchSettingsFiles.Count}");
+            _stdout.WriteLine(vsPrep.Instructions);
+        }
         foreach (var w in result.Warnings)
         {
             _stderr.WriteLine($"  WARN: {w}");
         }
+        return ExitCodes.Success;
+    }
+
+    private int HandlePrepareVs(ParsedArgs parsed, bool jsonMode)
+    {
+        var workspacePath = ResolveWorkspacePath(parsed);
+        var state = IsolatedWorkspaceBuilder.LoadWorkspaceState(workspacePath);
+        var prep = VisualStudioWorkflowPreparer.PrepareForVisualStudio(state, parsed.GetOption("--pipe"));
+
+        if (jsonMode)
+        {
+            WriteJson(prep);
+            return ExitCodes.Success;
+        }
+
+        _stdout.WriteLine($"Visual Studio F5 workflow prepared for: {prep.IsolatedSolutionPath}");
+        _stdout.WriteLine($"  Launch profile: {VisualStudioWorkflowPreparer.LaunchProfileName}");
+        _stdout.WriteLine($"  Updated launchSettings.json files: {prep.UpdatedLaunchSettingsFiles.Count}");
+        _stdout.WriteLine(prep.Instructions);
         return ExitCodes.Success;
     }
 
@@ -696,6 +728,8 @@ public sealed class ProbeCliApp
                 eventCount = report.EventCount,
                 hotspots = report.Hotspots,
                 markers = report.Markers,
+                distributedTraces = report.DistributedTraces,
+                blazorDiagnostics = report.BlazorDiagnostics,
                 quality = report.Quality,
                 measurementNote = report.MeasurementNote
             });
@@ -704,6 +738,18 @@ public sealed class ProbeCliApp
 
         _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Session: {report.Session} ({report.DurationMs:F2} ms, {report.EventCount} events, {report.Markers.Count} markers)"));
         _stdout.WriteLine($"Quality: dropped={report.Quality.DroppedEvents}, incomplete={report.Quality.IncompleteSpans}, orphans={report.Quality.OrphanSpans}");
+        if (report.DistributedTraces.Count > 0)
+        {
+            _stdout.WriteLine($"Distributed Traces: {report.DistributedTraces.Count} multi-process trace(s)");
+        }
+        if (report.BlazorDiagnostics is { Findings.Count: > 0 } blazor)
+        {
+            _stdout.WriteLine($"Blazor Findings ({blazor.Findings.Count}):");
+            foreach (var f in blazor.Findings)
+            {
+                _stdout.WriteLine($"  [{f.Kind}] {f.Detail}");
+            }
+        }
         _stdout.WriteLine("Top Hotspots:");
         foreach (var h in report.Hotspots)
         {
@@ -995,14 +1041,15 @@ public sealed class ProbeCliApp
     private void PrintHelp()
     {
         _stdout.WriteLine("""
-            Probe.NET — Agent-driven .NET runtime instrumentation toolkit (Phase 2)
+            Probe.NET — Agent-driven .NET runtime instrumentation toolkit (Phase 4)
 
             Usage:
               probe inspect <solution-or-project> [--project <filter>] [--json]
               probe symbols --project <path-or-name> [--solution <path>] [--json]
               probe plan validate <plan.json> [--json]
               probe plan preview <plan.json> [--json]
-              probe instrument <plan.json> [--workspace <dir>] [--json]
+              probe instrument <plan.json> [--workspace <dir>] [--vs-profile] [--pipe <prefix>] [--json]
+              probe prepare-vs [--workspace <dir>] [--session <id>] [--pipe <prefix>] [--json]
               probe build [--workspace <dir>] [--session <id>] [--no-restore] [--json]
               probe run [--workspace <dir>] [--session <id>] [--project <name>] [--scenario <label>] [--pipe <prefix>|--attach] [--json] [-- <args...>]
 

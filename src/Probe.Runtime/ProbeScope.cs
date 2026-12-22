@@ -9,6 +9,7 @@ public struct ProbeScope : IDisposable
     private readonly string _eventType;
     private readonly InvocationFrame? _previousFrame;
     private readonly InvocationFrame? _currentFrame;
+    private readonly Activity? _ownedActivity;
     private readonly long _startUtcTicks;
     private readonly long _startTimestamp;
     private readonly int _threadId;
@@ -20,6 +21,7 @@ public struct ProbeScope : IDisposable
         string eventType,
         InvocationFrame? previousFrame,
         InvocationFrame currentFrame,
+        Activity? ownedActivity,
         long startUtcTicks,
         long startTimestamp,
         int threadId)
@@ -29,6 +31,7 @@ public struct ProbeScope : IDisposable
         _eventType = eventType;
         _previousFrame = previousFrame;
         _currentFrame = currentFrame;
+        _ownedActivity = ownedActivity;
         _startUtcTicks = startUtcTicks;
         _startTimestamp = startTimestamp;
         _threadId = threadId;
@@ -47,15 +50,68 @@ public struct ProbeScope : IDisposable
 
             var previous = ProbeRuntime.CurrentFrame;
             var invocationId = ProbeRuntime.NextInvocationId();
-            var traceId = ProbeRuntime.ResolveTraceId(previous);
-            var spanId = ProbeRuntime.NextSpanId();
+
+            Activity? ownedActivity = null;
+            string traceId;
+            string spanId;
+            string? parentSpanId;
+
+            if (ProbeRuntime.EnableActivityPropagation && eventType is "method" or "await")
+            {
+                var ambientActivity = Activity.Current;
+
+                // Start a W3C Activity (via ActivitySource if OpenTelemetry/listeners subscribe,
+                // or a lightweight local Activity for W3C traceparent propagation across HttpClient).
+                ownedActivity = ProbeRuntime.ActivitySource.StartActivity(probeId, ActivityKind.Internal);
+                if (ownedActivity is null && eventType == "method")
+                {
+                    ownedActivity = new Activity("Probe." + probeId);
+                    ownedActivity.SetIdFormat(ActivityIdFormat.W3C);
+                    ownedActivity.Start();
+                }
+
+                if (ownedActivity is not null)
+                {
+                    traceId = ownedActivity.TraceId.ToHexString();
+                    spanId = ownedActivity.SpanId.ToHexString();
+                    if (previous is not null)
+                    {
+                        parentSpanId = previous.SpanId;
+                    }
+                    else if (ambientActivity is not null)
+                    {
+                        // Link to remote caller's SpanId (from incoming W3C traceparent) if present,
+                        // otherwise to the ambient Activity's SpanId.
+                        parentSpanId = ambientActivity.ParentSpanId != default
+                            ? ambientActivity.ParentSpanId.ToHexString()
+                            : ambientActivity.SpanId.ToHexString();
+                    }
+                    else
+                    {
+                        parentSpanId = null;
+                    }
+                }
+                else
+                {
+                    traceId = ProbeRuntime.ResolveTraceId(previous);
+                    spanId = ProbeRuntime.NextSpanId();
+                    parentSpanId = previous?.SpanId ?? ResolveAmbientParentSpanId(ambientActivity);
+                }
+            }
+            else
+            {
+                var ambientActivity = Activity.Current;
+                traceId = ProbeRuntime.ResolveTraceId(previous);
+                spanId = ProbeRuntime.NextSpanId();
+                parentSpanId = previous?.SpanId ?? ResolveAmbientParentSpanId(ambientActivity);
+            }
 
             var frame = new InvocationFrame(
                 invocationId,
                 previous?.InvocationId,
                 traceId,
                 spanId,
-                previous?.SpanId);
+                parentSpanId);
 
             ProbeRuntime.CurrentFrame = frame;
 
@@ -63,7 +119,7 @@ public struct ProbeScope : IDisposable
             var startTimestamp = Stopwatch.GetTimestamp();
             var threadId = ProbeRuntime.CaptureThreadId ? Environment.CurrentManagedThreadId : 0;
 
-            return new ProbeScope(probeId, eventType, previous, frame, startUtcTicks, startTimestamp, threadId);
+            return new ProbeScope(probeId, eventType, previous, frame, ownedActivity, startUtcTicks, startTimestamp, threadId);
         }
         catch
         {
@@ -127,6 +183,7 @@ public struct ProbeScope : IDisposable
         {
             _exceptionType = exception.GetType().FullName;
         }
+        _ownedActivity?.SetStatus(ActivityStatusCode.Error, "Canceled");
     }
 
     public void RecordException(Exception? exception = null)
@@ -141,6 +198,7 @@ public struct ProbeScope : IDisposable
         {
             _exceptionType = exception.GetType().FullName;
         }
+        _ownedActivity?.SetStatus(ActivityStatusCode.Error, exception?.GetType().Name);
     }
 
     public void Dispose()
@@ -155,6 +213,7 @@ public struct ProbeScope : IDisposable
         {
             var endTimestamp = Stopwatch.GetTimestamp();
             ProbeRuntime.CurrentFrame = _previousFrame;
+            _ownedActivity?.Dispose();
 
             if (_currentFrame is null)
             {
@@ -182,5 +241,20 @@ public struct ProbeScope : IDisposable
         {
             // Instrumentation failures must never propagate into target application code.
         }
+    }
+
+    private static string? ResolveAmbientParentSpanId(Activity? ambient)
+    {
+        if (ambient is null)
+        {
+            return null;
+        }
+
+        if (ambient.ParentSpanId != default)
+        {
+            return ambient.ParentSpanId.ToHexString();
+        }
+
+        return ambient.SpanId != default ? ambient.SpanId.ToHexString() : null;
     }
 }

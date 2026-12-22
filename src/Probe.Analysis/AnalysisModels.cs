@@ -13,9 +13,42 @@ public sealed class AnalysisReport
     public List<SymbolStats> Symbols { get; set; } = [];
     public List<CallTreeNode> CallTree { get; set; } = [];
     public List<ScenarioMarker> Markers { get; set; } = [];
+    public List<DistributedTraceSummary> DistributedTraces { get; set; } = [];
+    public BlazorDiagnosticsReport? BlazorDiagnostics { get; set; }
     public SessionQuality Quality { get; set; } = new();
     public string MeasurementNote { get; set; } =
         "Durations represent observed wall-clock elapsed time. Exclusive/unexplained elapsed time is calculated via union of direct child intervals and is not CPU time.";
+}
+
+public sealed class DistributedTraceSummary
+{
+    public string TraceId { get; set; } = string.Empty;
+    public List<int> ProcessIds { get; set; } = [];
+    public int SpanCount { get; set; }
+    public double DurationMs { get; set; }
+    public int CrossProcessLinks { get; set; }
+    public string VisibilityNote { get; set; } =
+        "Cross-process correlation includes only processes streaming telemetry to this session; uninstrumented remote services are outside visibility.";
+}
+
+public sealed class BlazorDiagnosticsReport
+{
+    public int LifecycleEventCount { get; set; }
+    public int StateHasChangedCallCount { get; set; }
+    public List<BlazorFinding> Findings { get; set; } = [];
+    public string RenderBoundaryNote { get; set; } =
+        "Measured Blazor durations reflect server-side lifecycle execution and StateHasChanged render requests; actual browser paint completion requires client-side correlation (e.g. Playwright).";
+}
+
+public sealed class BlazorFinding
+{
+    public string Kind { get; set; } = string.Empty;
+    public string Component { get; set; } = string.Empty;
+    public string Symbol { get; set; } = string.Empty;
+    public int Calls { get; set; }
+    public string File { get; set; } = string.Empty;
+    public int Line { get; set; }
+    public string Detail { get; set; } = string.Empty;
 }
 
 public sealed class HotspotEntry
@@ -76,6 +109,9 @@ public sealed class CallTreeNode
 {
     public long InvocationId { get; set; }
     public int ProcessId { get; set; }
+    public string TraceId { get; set; } = string.Empty;
+    public string SpanId { get; set; } = string.Empty;
+    public bool IsCrossProcessChild { get; set; }
     public string ProbeId { get; set; } = string.Empty;
     public string ProbeKind { get; set; } = "method";
     public string Symbol { get; set; } = string.Empty;
