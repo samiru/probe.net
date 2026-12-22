@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Probe.Core.Collector;
 using Probe.Core.Json;
 using Probe.Core.Manifest;
 using Probe.Core.Telemetry;
@@ -10,7 +11,8 @@ public sealed record LoadedSessionData(
     SessionMetadata Metadata,
     ProbeManifest Manifest,
     List<ProbeEvent> Events,
-    List<RuntimeProcessStats> ProcessStats);
+    List<RuntimeProcessStats> ProcessStats,
+    List<ScenarioMarker> Markers);
 
 public sealed record ProcessRunResult(
     SessionMetadata Metadata,
@@ -37,23 +39,32 @@ public sealed class SessionStore
     public SessionMetadata CreateSession(
         string planSession,
         string workspacePath,
-        string manifestPath,
+        string? manifestPath,
         string? targetProject,
         string? targetAssemblyPath,
         string? scenario = null)
     {
         var timestamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff");
-        var sessionId = $"{planSession}-{timestamp}";
+        var safeName = string.IsNullOrWhiteSpace(planSession) ? "session" : planSession.Trim();
+        var sessionId = $"{safeName}-{timestamp}";
         var dir = GetSessionDirectory(sessionId);
         Directory.CreateDirectory(dir);
 
         var destManifestPath = Path.Combine(dir, "manifest.json");
-        File.Copy(manifestPath, destManifestPath, overwrite: true);
+        if (!string.IsNullOrWhiteSpace(manifestPath) && File.Exists(manifestPath))
+        {
+            File.Copy(manifestPath, destManifestPath, overwrite: true);
+        }
+        else
+        {
+            var emptyManifest = new ProbeManifest { Session = safeName };
+            File.WriteAllText(destManifestPath, JsonSerializer.Serialize(emptyManifest, ProbeJson.Pretty));
+        }
 
         var metadata = new SessionMetadata
         {
             SessionId = sessionId,
-            PlanSession = planSession,
+            PlanSession = safeName,
             Scenario = scenario,
             CreatedUtc = DateTime.UtcNow,
             WorkspacePath = workspacePath,
@@ -111,7 +122,8 @@ public sealed class SessionStore
     public string ResolveSessionId(string? sessionIdOrLatest)
     {
         if (string.IsNullOrWhiteSpace(sessionIdOrLatest) ||
-            sessionIdOrLatest.Equals("latest", StringComparison.OrdinalIgnoreCase))
+            sessionIdOrLatest.Equals("latest", StringComparison.OrdinalIgnoreCase) ||
+            sessionIdOrLatest.Equals("current", StringComparison.OrdinalIgnoreCase))
         {
             var latest = ListSessions().FirstOrDefault()
                 ?? throw new InvalidOperationException("No recorded probe sessions found.");
@@ -124,7 +136,6 @@ public sealed class SessionStore
             return sessionIdOrLatest;
         }
 
-        // Allow resolving by planSession prefix (most recent matching)
         var byPlan = ListSessions()
             .FirstOrDefault(s => string.Equals(s.PlanSession, sessionIdOrLatest, StringComparison.OrdinalIgnoreCase));
         if (byPlan is not null)
@@ -142,18 +153,18 @@ public sealed class SessionStore
 
         var metaPath = Path.Combine(dir, "session.json");
         var metadata = File.Exists(metaPath)
-            ? JsonSerializer.Deserialize<SessionMetadata>(File.ReadAllText(metaPath), ProbeJson.Pretty) ?? new SessionMetadata { SessionId = sessionId }
+            ? JsonSerializer.Deserialize<SessionMetadata>(ReadSharedText(metaPath), ProbeJson.Pretty) ?? new SessionMetadata { SessionId = sessionId }
             : new SessionMetadata { SessionId = sessionId };
 
         var manifestPath = Path.Combine(dir, "manifest.json");
         var manifest = File.Exists(manifestPath)
-            ? JsonSerializer.Deserialize<ProbeManifest>(File.ReadAllText(manifestPath), ProbeJson.Pretty) ?? new ProbeManifest { Session = sessionId }
+            ? JsonSerializer.Deserialize<ProbeManifest>(ReadSharedText(manifestPath), ProbeJson.Pretty) ?? new ProbeManifest { Session = sessionId }
             : new ProbeManifest { Session = sessionId };
 
         var events = new List<ProbeEvent>();
         foreach (var file in Directory.EnumerateFiles(dir, "events*.jsonl"))
         {
-            foreach (var line in File.ReadLines(file))
+            foreach (var line in ReadSharedLines(file))
             {
                 if (string.IsNullOrWhiteSpace(line))
                 {
@@ -180,7 +191,7 @@ public sealed class SessionStore
         {
             try
             {
-                var st = JsonSerializer.Deserialize<RuntimeProcessStats>(File.ReadAllText(file), ProbeJson.Pretty);
+                var st = JsonSerializer.Deserialize<RuntimeProcessStats>(ReadSharedText(file), ProbeJson.Pretty);
                 if (st is not null)
                 {
                     stats.Add(st);
@@ -192,7 +203,33 @@ public sealed class SessionStore
             }
         }
 
-        return new LoadedSessionData(metadata, manifest, events, stats);
+        var markers = new List<ScenarioMarker>();
+        var markersPath = Path.Combine(dir, "markers.jsonl");
+        if (File.Exists(markersPath))
+        {
+            foreach (var line in ReadSharedLines(markersPath))
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var m = JsonSerializer.Deserialize<ScenarioMarker>(line, ProbeJson.Compact);
+                    if (m is not null)
+                    {
+                        markers.Add(m);
+                    }
+                }
+                catch
+                {
+                    // Ignore partial marker line.
+                }
+            }
+        }
+
+        return new LoadedSessionData(metadata, manifest, events, stats, markers);
     }
 
     public int CleanAllSessions()
@@ -211,6 +248,23 @@ public sealed class SessionStore
 
         return count;
     }
+
+    private static string ReadSharedText(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(fs);
+        return reader.ReadToEnd();
+    }
+
+    private static IEnumerable<string> ReadSharedLines(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(fs);
+        while (reader.ReadLine() is { } line)
+        {
+            yield return line;
+        }
+    }
 }
 
 public sealed class InstrumentedProcessRunner
@@ -228,6 +282,7 @@ public sealed class InstrumentedProcessRunner
         IReadOnlyList<string>? appArgs = null,
         string? scenario = null,
         int bufferCapacity = 65536,
+        string? collectorPipePrefix = null,
         CancellationToken cancellationToken = default)
     {
         if (!workspaceState.BuildSucceeded || workspaceState.BuiltProjectOutputs.Count == 0)
@@ -236,17 +291,41 @@ public sealed class InstrumentedProcessRunner
         }
 
         var (resolvedProject, targetDll) = ResolveTargetAssembly(workspaceState, projectName);
-        var metadata = _sessionStore.CreateSession(
-            workspaceState.Session,
-            workspaceState.WorkspacePath,
-            workspaceState.ManifestPath,
-            resolvedProject,
-            targetDll,
-            scenario);
+        var useCollector = !string.IsNullOrWhiteSpace(collectorPipePrefix);
 
-        var sessionDir = _sessionStore.GetSessionDirectory(metadata.SessionId);
-        var eventsPath = Path.Combine(sessionDir, "events-main.jsonl");
-        var statsPath = Path.Combine(sessionDir, "stats-main.json");
+        SessionMetadata metadata;
+        string eventsPath = string.Empty;
+        string statsPath = string.Empty;
+
+        if (!useCollector)
+        {
+            metadata = _sessionStore.CreateSession(
+                workspaceState.Session,
+                workspaceState.WorkspacePath,
+                workspaceState.ManifestPath,
+                resolvedProject,
+                targetDll,
+                scenario);
+
+            var sessionDir = _sessionStore.GetSessionDirectory(metadata.SessionId);
+            eventsPath = Path.Combine(sessionDir, "events-main.jsonl");
+            statsPath = Path.Combine(sessionDir, "stats-main.json");
+        }
+        else
+        {
+            metadata = new SessionMetadata
+            {
+                SessionId = "collector-managed",
+                PlanSession = workspaceState.Session,
+                Scenario = scenario,
+                CreatedUtc = DateTime.UtcNow,
+                WorkspacePath = workspaceState.WorkspacePath,
+                ManifestPath = workspaceState.ManifestPath,
+                TargetProject = resolvedProject,
+                TargetAssemblyPath = targetDll,
+                Status = "running"
+            };
+        }
 
         var argList = new List<string> { $"\"{targetDll}\"" };
         if (appArgs is not null)
@@ -268,16 +347,28 @@ public sealed class InstrumentedProcessRunner
 
         psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         psi.Environment["PROBE_SESSION_ID"] = metadata.SessionId;
-        psi.Environment["PROBE_OUTPUT_PATH"] = eventsPath;
-        psi.Environment["PROBE_STATS_PATH"] = statsPath;
+        psi.Environment["PROBE_MANIFEST_PATH"] = workspaceState.ManifestPath;
         psi.Environment["PROBE_ENABLED"] = "1";
         psi.Environment["PROBE_BUFFER_CAPACITY"] = bufferCapacity.ToString();
+
+        if (useCollector)
+        {
+            psi.Environment["PROBE_COLLECTOR_PIPE"] = ProbePipeNaming.GetRuntimePipeName(collectorPipePrefix);
+        }
+        else
+        {
+            psi.Environment["PROBE_OUTPUT_PATH"] = eventsPath;
+            psi.Environment["PROBE_STATS_PATH"] = statsPath;
+        }
 
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException($"Failed to launch instrumented assembly '{targetDll}'.");
 
         metadata.ProcessIds.Add(process.Id);
-        _sessionStore.SaveMetadata(metadata);
+        if (!useCollector)
+        {
+            _sessionStore.SaveMetadata(metadata);
+        }
 
         var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
@@ -289,7 +380,10 @@ public sealed class InstrumentedProcessRunner
         metadata.CompletedUtc = DateTime.UtcNow;
         metadata.ExitCode = process.ExitCode;
         metadata.Status = process.ExitCode == 0 ? "completed" : "failed";
-        _sessionStore.SaveMetadata(metadata);
+        if (!useCollector)
+        {
+            _sessionStore.SaveMetadata(metadata);
+        }
 
         return new ProcessRunResult(metadata, process.ExitCode, stdout, stderr, eventsPath, statsPath);
     }
@@ -306,7 +400,6 @@ public sealed class InstrumentedProcessRunner
                 $"Built output for project '{requestedProject}' not found. Available: {string.Join(", ", state.BuiltProjectOutputs.Keys)}");
         }
 
-        // Prefer executable assemblies (.runtimeconfig.json next to .dll)
         var executables = state.BuiltProjectOutputs
             .Where(kv => File.Exists(Path.ChangeExtension(kv.Value, ".runtimeconfig.json")))
             .ToList();

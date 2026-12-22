@@ -71,3 +71,11 @@
 - **Context**: When `MSBuildLocator` registers an SDK inside the host process (e.g. during `probe inspect`/`instrument` or combined integration tests), it sets `MSBUILD_EXE_PATH`, `MSBuildSDKsPath`, `MSBuildExtensionsPath`, and related variables in the host environment. Child `dotnet build` processes inherit these variables and can load the wrong SDK version (`NETSDK1045`).
 - **Decision**: Explicitly strip all `MSBuildLocator`-injected environment variables from `ProcessStartInfo.Environment` before spawning `dotnet build` in `IsolatedWorkspaceBuilder`, and stop ancestor `Directory.Build.*`/`global.json` discovery at the `.git` repository root.
 - **Trade-offs**: Guarantees isolated builds use the target solution's own SDK resolution rules cleanly.
+
+## ADR-010: User-Scoped Dual Named Pipes and `hello_ack` Startup Sync for Local Collector IPC
+- **Context**: Phase 2 requires multi-process live telemetry collection and dynamic probe enable/disable without restarting target applications, while restricting access to the current OS user and keeping `Probe.Runtime` zero-dependency.
+- **Decision**:
+  - Use two user-scoped named pipes per collector instance (`<prefix>-control` for CLI request/response and `<prefix>-runtime` for full-duplex NDJSON streams to connected instrumented processes), created with `PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous`.
+  - Default pipe prefix derives from SHA-256 of `<UserDomain>\<UserName>` (`probe-net-<hash>`), overridable via `--pipe` or `PROBE_PIPE_NAME` for parallel test isolation.
+  - On connect, `ProbeIpcClient` sends `hello` and waits up to 250 ms for an atomic `hello_ack` carrying `{ recording, sessionId, disabledProbes }` so even short-lived processes honor active probe filters before their first instrumented call; if no collector is listening, it proceeds fail-safely and retries in the background.
+- **Trade-offs**: Zero external dependencies in `Probe.Runtime`, OS-enforced per-user ACLs on Windows and Unix, supports arbitrary concurrent processes per session, and avoids race conditions on short-lived target runs.

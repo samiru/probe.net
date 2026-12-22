@@ -1,9 +1,12 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Probe.Analysis;
 using Probe.Build;
 using Probe.Collector;
+using Probe.Core.Collector;
 using Probe.Core.Json;
 using Probe.Core.Planning;
 using Probe.Roslyn;
@@ -42,7 +45,7 @@ public sealed class ProbeCliApp
 
         if (parsed.HasFlag("--version"))
         {
-            _stdout.WriteLine("probe 0.1.0-phase1");
+            _stdout.WriteLine("probe 0.2.0-phase2");
             return ExitCodes.Success;
         }
 
@@ -57,10 +60,14 @@ public sealed class ProbeCliApp
                 "instrument" => await HandleInstrumentAsync(parsed, jsonMode, cancellationToken),
                 "build" => await HandleBuildAsync(parsed, jsonMode, cancellationToken),
                 "run" => await HandleRunAsync(parsed, jsonMode, cancellationToken),
+                "collect" => await HandleCollectAsync(parsed, jsonMode, cancellationToken),
+                "probes" => await HandleProbesAsync(parsed, jsonMode, cancellationToken),
                 "sessions" => HandleSessions(parsed, jsonMode),
                 "analyze" => HandleAnalyze(parsed, jsonMode),
                 "tree" => HandleTree(parsed, jsonMode),
                 "hotspots" => HandleHotspots(parsed, jsonMode),
+                "timeline" => HandleTimeline(parsed, jsonMode),
+                "compare" => HandleCompare(parsed, jsonMode),
                 "query" => HandleQuery(parsed, jsonMode),
                 "export" => HandleExport(parsed),
                 "clean" => HandleClean(parsed, jsonMode),
@@ -337,12 +344,19 @@ public sealed class ProbeCliApp
         var store = new SessionStore(ProbePaths.GetSessionsRoot());
         var runner = new InstrumentedProcessRunner(store);
 
+        var pipePrefix = parsed.GetOption("--pipe");
+        if (string.IsNullOrWhiteSpace(pipePrefix) && parsed.HasFlag("--attach"))
+        {
+            pipePrefix = ProbePipeNaming.GetDefaultPipePrefix();
+        }
+
         var result = await runner.RunAsync(
             state,
             projectName: parsed.GetOption("--project"),
             appArgs: parsed.PassThroughArgs,
             scenario: parsed.GetOption("--scenario"),
             bufferCapacity: parsed.GetIntOption("--buffer-capacity", 65536),
+            collectorPipePrefix: pipePrefix,
             cancellationToken: ct);
 
         if (jsonMode)
@@ -370,6 +384,268 @@ public sealed class ProbeCliApp
             _stderr.WriteLine(result.StandardError.TrimEnd());
         }
         return result.ExitCode == 0 ? ExitCodes.Success : ExitCodes.RuntimeError;
+    }
+
+    private async Task<int> HandleCollectAsync(ParsedArgs parsed, bool jsonMode, CancellationToken ct)
+    {
+        if (parsed.Positionals.Count < 2)
+        {
+            _stderr.WriteLine("Usage: probe collect <serve|start|stop|pause|resume|clear|mark|status|processes> [options]");
+            return ExitCodes.UsageOrValidationError;
+        }
+
+        var sub = parsed.Positionals[1].ToLowerInvariant();
+        var pipePrefix = parsed.GetOption("--pipe") ?? ProbePipeNaming.GetDefaultPipePrefix();
+
+        if (sub == "serve")
+        {
+            var store = new SessionStore(ProbePaths.GetSessionsRoot());
+            await using var server = new ProbeCollectorServer(store, pipePrefix);
+            var manifestOpt = parsed.GetOption("--manifest");
+            if (!string.IsNullOrWhiteSpace(manifestOpt) && File.Exists(manifestOpt))
+            {
+                server.LoadManifest(manifestOpt);
+            }
+            else if (parsed.GetOption("--workspace") is { } ws && File.Exists(Path.Combine(ws, "probe-manifest.json")))
+            {
+                server.LoadManifest(Path.Combine(ws, "probe-manifest.json"));
+            }
+
+            server.Start();
+            _stderr.WriteLine($"Probe collector listening on control='{server.ControlPipeName}', runtime='{server.RuntimePipeName}'.");
+
+            if (!string.IsNullOrWhiteSpace(parsed.GetOption("--session")))
+            {
+                await server.ExecuteControlRequestAsync(new CollectorControlRequest
+                {
+                    Command = "start",
+                    SessionName = parsed.GetOption("--session"),
+                    Scenario = parsed.GetOption("--scenario"),
+                    WorkspacePath = parsed.GetOption("--workspace"),
+                    ManifestPath = manifestOpt
+                }, ct);
+            }
+
+            using var reg = ct.Register(() => { });
+            try
+            {
+                await server.ShutdownRequested.WaitAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                // Graceful Ctrl+C shutdown.
+            }
+
+            return ExitCodes.Success;
+        }
+
+        var client = new ProbeCollectorClient(pipePrefix);
+
+        if (sub == "start")
+        {
+            if (!await client.IsServerRunningAsync(300, ct))
+            {
+                SpawnCollectorBackgroundServer(pipePrefix);
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                var ready = false;
+                while (DateTime.UtcNow < deadline)
+                {
+                    if (await client.IsServerRunningAsync(250, ct))
+                    {
+                        ready = true;
+                        break;
+                    }
+                    await Task.Delay(100, ct);
+                }
+
+                if (!ready)
+                {
+                    _stderr.WriteLine($"Timed out waiting for collector server on pipe prefix '{pipePrefix}'.");
+                    return ExitCodes.RuntimeError;
+                }
+            }
+
+            var startResp = await client.SendAsync(new CollectorControlRequest
+            {
+                Command = "start",
+                SessionName = parsed.GetOption("--session") ?? "live",
+                Scenario = parsed.GetOption("--scenario"),
+                WorkspacePath = parsed.GetOption("--workspace"),
+                ManifestPath = parsed.GetOption("--manifest")
+            }, ct: ct);
+
+            return OutputCollectorResponse(startResp, jsonMode);
+        }
+
+        if (sub == "mark")
+        {
+            var markerName = parsed.GetOption("--name") ?? (parsed.Positionals.Count >= 3 ? parsed.Positionals[2] : null);
+            if (string.IsNullOrWhiteSpace(markerName))
+            {
+                _stderr.WriteLine("Usage: probe collect mark --name <scenario-name> [--phase point|start|end] [--details <text>] [--pipe <prefix>] [--json]");
+                return ExitCodes.UsageOrValidationError;
+            }
+
+            var markResp = await client.SendAsync(new CollectorControlRequest
+            {
+                Command = "mark",
+                MarkerName = markerName,
+                MarkerPhase = parsed.GetOption("--phase") ?? "point",
+                MarkerDetails = parsed.GetOption("--details")
+            }, ct: ct);
+
+            return OutputCollectorResponse(markResp, jsonMode);
+        }
+
+        var request = sub switch
+        {
+            "stop" => new CollectorControlRequest { Command = "stop", ShutdownServer = parsed.HasFlag("--shutdown") },
+            "pause" => new CollectorControlRequest { Command = "pause" },
+            "resume" => new CollectorControlRequest { Command = "resume" },
+            "clear" => new CollectorControlRequest { Command = "clear" },
+            "status" => new CollectorControlRequest { Command = "status" },
+            "processes" => new CollectorControlRequest { Command = "processes" },
+            "shutdown" => new CollectorControlRequest { Command = "shutdown", ShutdownServer = true },
+            _ => null
+        };
+
+        if (request is null)
+        {
+            _stderr.WriteLine($"Unknown collect subcommand '{sub}'.");
+            return ExitCodes.UsageOrValidationError;
+        }
+
+        var resp = await client.SendAsync(request, ct: ct);
+        return OutputCollectorResponse(resp, jsonMode);
+    }
+
+    private async Task<int> HandleProbesAsync(ParsedArgs parsed, bool jsonMode, CancellationToken ct)
+    {
+        if (parsed.Positionals.Count < 2)
+        {
+            _stderr.WriteLine("Usage: probe probes <list|enable|disable|reset> [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--pipe <prefix>] [--json]");
+            return ExitCodes.UsageOrValidationError;
+        }
+
+        var sub = parsed.Positionals[1].ToLowerInvariant();
+        var pipePrefix = parsed.GetOption("--pipe") ?? ProbePipeNaming.GetDefaultPipePrefix();
+        var client = new ProbeCollectorClient(pipePrefix);
+
+        var command = sub switch
+        {
+            "list" => "probes.list",
+            "enable" => "probes.enable",
+            "disable" => "probes.disable",
+            "reset" => "probes.reset",
+            _ => null
+        };
+
+        if (command is null)
+        {
+            _stderr.WriteLine($"Unknown probes subcommand '{sub}'. Expected list, enable, disable, or reset.");
+            return ExitCodes.UsageOrValidationError;
+        }
+
+        var req = new CollectorControlRequest
+        {
+            Command = command,
+            ProbeId = parsed.GetOption("--id") ?? parsed.GetOption("--probe"),
+            MethodPattern = parsed.GetOption("--method"),
+            TypePattern = parsed.GetOption("--type"),
+            NamespacePattern = parsed.GetOption("--namespace"),
+            ProjectPattern = parsed.GetOption("--project")
+        };
+
+        var resp = await client.SendAsync(req, ct: ct);
+        return OutputCollectorResponse(resp, jsonMode);
+    }
+
+    private int OutputCollectorResponse(CollectorControlResponse resp, bool jsonMode)
+    {
+        if (jsonMode)
+        {
+            WriteJson(resp);
+            return resp.Ok ? ExitCodes.Success : ExitCodes.RuntimeError;
+        }
+
+        if (!resp.Ok)
+        {
+            _stderr.WriteLine($"Collector error: {resp.Message}");
+            return ExitCodes.RuntimeError;
+        }
+
+        if (!string.IsNullOrWhiteSpace(resp.Message))
+        {
+            _stdout.WriteLine(resp.Message);
+        }
+
+        if (resp.Probes is not null)
+        {
+            if (resp.Probes.Count == 0)
+            {
+                _stdout.WriteLine("No probes registered in collector manifest.");
+            }
+            else
+            {
+                foreach (var p in resp.Probes)
+                {
+                    var state = p.Enabled ? "ON " : "OFF";
+                    _stdout.WriteLine($"  [{state}] {p.ProbeId}  {p.Signature}  ({p.File}:{p.Line})");
+                }
+            }
+        }
+        else if (resp.Processes is not null)
+        {
+            if (resp.Processes.Count == 0)
+            {
+                _stdout.WriteLine("No connected instrumented processes.");
+            }
+            else
+            {
+                foreach (var proc in resp.Processes)
+                {
+                    var connState = proc.IsConnected ? "connected" : "disconnected";
+                    _stdout.WriteLine($"  PID {proc.ProcessId} ({proc.ProcessName}) [{connState}, recording={proc.IsRecording}] events={proc.EventsReceived} dropped={proc.DroppedEvents}");
+                }
+            }
+        }
+        else if (resp.Status is not null && string.IsNullOrWhiteSpace(resp.Message))
+        {
+            var s = resp.Status;
+            _stdout.WriteLine($"Collector [{s.State}] PID={s.CollectorPid} pipe={s.PipePrefix} session={s.ActiveSessionId ?? "-"} processes={s.ConnectedProcessCount} events={s.TotalEventsReceived} markers={s.MarkerCount} probes={s.ManifestProbeCount} (disabled={s.DisabledProbeCount})");
+        }
+
+        return ExitCodes.Success;
+    }
+
+    private static void SpawnCollectorBackgroundServer(string pipePrefix)
+    {
+        var processPath = Environment.ProcessPath;
+        var entryAsm = Assembly.GetEntryAssembly()?.Location;
+
+        ProcessStartInfo psi;
+        if (!string.IsNullOrWhiteSpace(processPath) &&
+            !Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            psi = new ProcessStartInfo(processPath, $"collect serve --pipe \"{pipePrefix}\"");
+        }
+        else if (!string.IsNullOrWhiteSpace(entryAsm))
+        {
+            psi = new ProcessStartInfo("dotnet", $"\"{entryAsm}\" collect serve --pipe \"{pipePrefix}\"");
+        }
+        else
+        {
+            throw new InvalidOperationException("Cannot locate probe CLI executable to spawn background collector.");
+        }
+
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        psi.RedirectStandardOutput = false;
+        psi.RedirectStandardError = false;
+        psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        psi.Environment["PROBE_HOME"] = ProbePaths.GetDataRoot();
+
+        Process.Start(psi);
     }
 
     private int HandleSessions(ParsedArgs parsed, bool jsonMode)
@@ -407,7 +683,8 @@ public sealed class ProbeCliApp
             data.ProcessStats,
             data.Metadata,
             topHotspots: parsed.GetIntOption("--top", 20),
-            maxTreeDepth: parsed.GetIntOption("--depth", 8));
+            maxTreeDepth: parsed.GetIntOption("--depth", 8),
+            markers: data.Markers);
 
         if (jsonMode)
         {
@@ -418,13 +695,14 @@ public sealed class ProbeCliApp
                 durationMs = report.DurationMs,
                 eventCount = report.EventCount,
                 hotspots = report.Hotspots,
+                markers = report.Markers,
                 quality = report.Quality,
                 measurementNote = report.MeasurementNote
             });
             return ExitCodes.Success;
         }
 
-        _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Session: {report.Session} ({report.DurationMs:F2} ms, {report.EventCount} events)"));
+        _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Session: {report.Session} ({report.DurationMs:F2} ms, {report.EventCount} events, {report.Markers.Count} markers)"));
         _stdout.WriteLine($"Quality: dropped={report.Quality.DroppedEvents}, incomplete={report.Quality.IncompleteSpans}, orphans={report.Quality.OrphanSpans}");
         _stdout.WriteLine("Top Hotspots:");
         foreach (var h in report.Hotspots)
@@ -441,11 +719,11 @@ public sealed class ProbeCliApp
         var data = store.LoadSession(parsed.GetOption("--session"));
         var depth = parsed.GetIntOption("--depth", 8);
         var analyzer = new SessionAnalyzer();
-        var report = analyzer.Analyze(data.Manifest, data.Events, data.ProcessStats, data.Metadata, maxTreeDepth: depth);
+        var report = analyzer.Analyze(data.Manifest, data.Events, data.ProcessStats, data.Metadata, maxTreeDepth: depth, markers: data.Markers);
 
         if (jsonMode)
         {
-            WriteJson(new { session = report.Session, depth, callTree = report.CallTree, quality = report.Quality });
+            WriteJson(new { session = report.Session, depth, callTree = report.CallTree, markers = report.Markers, quality = report.Quality });
             return ExitCodes.Success;
         }
 
@@ -464,7 +742,7 @@ public sealed class ProbeCliApp
         var data = store.LoadSession(parsed.GetOption("--session"));
         var top = parsed.GetIntOption("--top", 20);
         var analyzer = new SessionAnalyzer();
-        var report = analyzer.Analyze(data.Manifest, data.Events, data.ProcessStats, data.Metadata, topHotspots: top);
+        var report = analyzer.Analyze(data.Manifest, data.Events, data.ProcessStats, data.Metadata, topHotspots: top, markers: data.Markers);
 
         if (jsonMode)
         {
@@ -476,6 +754,84 @@ public sealed class ProbeCliApp
         {
             _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"{h.DurationMs,9:F2}ms  unexplained={h.UnexplainedElapsedMs,8:F2}ms  calls={h.Calls,4}  {h.Symbol} ({h.File}:{h.Line})"));
+        }
+        return ExitCodes.Success;
+    }
+
+    private int HandleTimeline(ParsedArgs parsed, bool jsonMode)
+    {
+        var store = new SessionStore(ProbePaths.GetSessionsRoot());
+        var data = store.LoadSession(parsed.GetOption("--session"));
+        var limit = parsed.GetIntOption("--limit", 200);
+        var timeline = TimelineAndComparisonEngine.BuildTimeline(
+            data.Manifest,
+            data.Events,
+            data.ProcessStats,
+            data.Markers,
+            data.Metadata,
+            limit);
+
+        if (jsonMode)
+        {
+            WriteJson(timeline);
+            return ExitCodes.Success;
+        }
+
+        _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Timeline — Session: {timeline.Session} ({timeline.TotalDurationMs:F2} ms, {timeline.EntryCount} entries)"));
+        foreach (var e in timeline.Entries)
+        {
+            if (e.Kind == "marker")
+            {
+                _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"  +{e.StartOffsetMs,8:F2}ms  [MARKER:{e.MarkerPhase}] {e.MarkerName} ({e.MarkerId})"));
+            }
+            else
+            {
+                _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"  +{e.StartOffsetMs,8:F2}ms  pid={e.ProcessId} tid={e.ThreadId} dur={e.DurationMs:F2}ms excl={e.ExclusiveElapsedMs:F2}ms  {e.Symbol}"));
+            }
+        }
+        return ExitCodes.Success;
+    }
+
+    private int HandleCompare(ParsedArgs parsed, bool jsonMode)
+    {
+        var baselineId = parsed.GetOption("--baseline");
+        var currentId = parsed.GetOption("--current");
+        if (string.IsNullOrWhiteSpace(baselineId) || string.IsNullOrWhiteSpace(currentId))
+        {
+            _stderr.WriteLine("Usage: probe compare --baseline <session-1> --current <session-2> [--json]");
+            return ExitCodes.UsageOrValidationError;
+        }
+
+        var store = new SessionStore(ProbePaths.GetSessionsRoot());
+        var baseData = store.LoadSession(baselineId);
+        var currData = store.LoadSession(currentId);
+        var analyzer = new SessionAnalyzer();
+
+        var baseReport = analyzer.Analyze(baseData.Manifest, baseData.Events, baseData.ProcessStats, baseData.Metadata, topHotspots: int.MaxValue, markers: baseData.Markers);
+        var currReport = analyzer.Analyze(currData.Manifest, currData.Events, currData.ProcessStats, currData.Metadata, topHotspots: int.MaxValue, markers: currData.Markers);
+        var comparison = TimelineAndComparisonEngine.Compare(baseReport, currReport);
+
+        if (jsonMode)
+        {
+            WriteJson(comparison);
+            return ExitCodes.Success;
+        }
+
+        var pctStr = comparison.DurationDeltaPercent.HasValue
+            ? string.Create(CultureInfo.InvariantCulture, $" ({comparison.DurationDeltaPercent.Value:+0.0;-0.0;0.0}%)")
+            : string.Empty;
+        _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"Compare: {comparison.BaselineSession} ({comparison.BaselineDurationMs:F2}ms) -> {comparison.CurrentSession} ({comparison.CurrentDurationMs:F2}ms) delta={comparison.DurationDeltaMs:+0.00;-0.00;0.00}ms{pctStr}"));
+        _stdout.WriteLine($"Summary: improved={comparison.ImprovedCount}, regressed={comparison.RegressedCount}, unchanged={comparison.UnchangedCount}, added={comparison.AddedCount}, removed={comparison.RemovedCount}");
+        foreach (var s in comparison.Symbols)
+        {
+            var sPct = s.TotalDeltaPercent.HasValue
+                ? string.Create(CultureInfo.InvariantCulture, $" ({s.TotalDeltaPercent.Value:+0.0;-0.0;0.0}%)")
+                : string.Empty;
+            _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"  [{s.Classification,-9}] {s.Symbol}: {s.BaselineTotalMs:F2}ms ({s.BaselineCalls}x) -> {s.CurrentTotalMs:F2}ms ({s.CurrentCalls}x) delta={s.TotalDeltaMs:+0.00;-0.00;0.00}ms{sPct}"));
         }
         return ExitCodes.Success;
     }
@@ -517,7 +873,7 @@ public sealed class ProbeCliApp
         var data = store.LoadSession(parsed.GetOption("--session"));
         var format = (parsed.GetOption("--format") ?? "markdown").ToLowerInvariant();
         var analyzer = new SessionAnalyzer();
-        var report = analyzer.Analyze(data.Manifest, data.Events, data.ProcessStats, data.Metadata);
+        var report = analyzer.Analyze(data.Manifest, data.Events, data.ProcessStats, data.Metadata, markers: data.Markers);
 
         string content = format switch
         {
@@ -639,7 +995,7 @@ public sealed class ProbeCliApp
     private void PrintHelp()
     {
         _stdout.WriteLine("""
-            Probe.NET — Agent-driven .NET runtime instrumentation toolkit (Phase 1)
+            Probe.NET — Agent-driven .NET runtime instrumentation toolkit (Phase 2)
 
             Usage:
               probe inspect <solution-or-project> [--project <filter>] [--json]
@@ -648,11 +1004,29 @@ public sealed class ProbeCliApp
               probe plan preview <plan.json> [--json]
               probe instrument <plan.json> [--workspace <dir>] [--json]
               probe build [--workspace <dir>] [--session <id>] [--no-restore] [--json]
-              probe run [--workspace <dir>] [--session <id>] [--project <name>] [--scenario <label>] [--json] [-- <args...>]
+              probe run [--workspace <dir>] [--session <id>] [--project <name>] [--scenario <label>] [--pipe <prefix>|--attach] [--json] [-- <args...>]
+
+              probe collect serve [--pipe <prefix>] [--manifest <path>] [--workspace <dir>] [--session <name>]
+              probe collect start [--session <name>] [--scenario <label>] [--workspace <dir>] [--manifest <path>] [--pipe <prefix>] [--json]
+              probe collect stop [--pipe <prefix>] [--shutdown] [--json]
+              probe collect pause [--pipe <prefix>] [--json]
+              probe collect resume [--pipe <prefix>] [--json]
+              probe collect clear [--pipe <prefix>] [--json]
+              probe collect mark --name <label> [--phase point|start|end] [--details <text>] [--pipe <prefix>] [--json]
+              probe collect status [--pipe <prefix>] [--json]
+              probe collect processes [--pipe <prefix>] [--json]
+
+              probe probes list [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--pipe <prefix>] [--json]
+              probe probes enable [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--pipe <prefix>] [--json]
+              probe probes disable [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--pipe <prefix>] [--json]
+              probe probes reset [--pipe <prefix>] [--json]
+
               probe sessions list [--json]
               probe analyze [--session <id|latest>] [--top <n>] [--depth <n>] [--json]
               probe tree [--session <id|latest>] [--depth <n>] [--json]
               probe hotspots [--session <id|latest>] [--top <n>] [--json]
+              probe timeline [--session <id|latest>] [--limit <n>] [--json]
+              probe compare --baseline <s1> --current <s2> [--json]
               probe query [--session <id|latest>] [--method <pat>] [--type <pat>] [--namespace <pat>] [--probe <id>] [--min-ms <n>] [--json]
               probe export [--session <id|latest>] [--format markdown|json] [--output <path>]
               probe clean [--workspace <dir>] [--session <id>] [--sessions] [--all] [--json]

@@ -141,11 +141,15 @@ Plans follow [schemas/instrumentation-plan.schema.json](schemas/instrumentation-
 | `probe plan preview <plan.json> [--json]` | Preview matched probes and skipped constructs without writing files |
 | `probe instrument <plan.json> [--workspace <dir>] [--json]` | Rewrite selected targets into an isolated workspace |
 | `probe build [--workspace <dir>] [--session <id>] [--json]` | Compile isolated workspace with portable PDBs and staleness checks |
-| `probe run [--workspace <dir>] [--scenario <label>] [--json] -- <args>` | Launch instrumented binary and record JSONL telemetry |
+| `probe run [--workspace <dir>] [--scenario <label>] [--pipe <prefix>\|--attach] [--json] -- <args>` | Launch instrumented binary standalone or attached to a live collector |
+| `probe collect start\|stop\|pause\|resume\|clear\|mark\|status\|processes [--pipe <prefix>] [--json]` | Control the local user-scoped multi-process telemetry collector |
+| `probe probes list\|enable\|disable\|reset [--id\|--method\|--namespace\|--type <pat>] [--json]` | Inspect and toggle compiled-in probes live without restarting the app |
 | `probe sessions list [--json]` | List recorded investigation sessions |
 | `probe analyze [--session <id\|latest>] [--top <n>] [--json]` | Compact agent-oriented hotspot & quality summary |
 | `probe tree [--session <id\|latest>] [--depth <n>] [--json]` | Bounded execution call tree with exclusive time and overlap |
 | `probe hotspots [--session <id\|latest>] [--top <n>] [--json]` | Ranked hotspot table |
+| `probe timeline [--session <id\|latest>] [--limit <n>] [--json]` | Chronological timeline interleaving spans and scenario markers |
+| `probe compare --baseline <s1> --current <s2> [--json]` | Compare baseline vs. current sessions for improvements and regressions |
 | `probe query [--session <id\|latest>] [--method <pat>] [--json]` | Filtered symbol and invocation query |
 | `probe export [--session <id\|latest>] [--format markdown\|json]` | Export full session report |
 | `probe clean [--workspace <dir>] [--sessions] [--all] [--json]` | Remove disposable workspaces and/or sessions |
@@ -191,9 +195,9 @@ docs/
 ## Project Status & Roadmap
 
 - **Phase 0 — Technical Feasibility**: Complete
-- **Phase 1 — Working Vertical Slice**: Complete (26/26 automated unit & end-to-end integration tests passing)
-- **Phase 2 — Dynamic Probe Control & Local Collector** *(Next)*: User-scoped named pipe IPC, multi-process sessions, live `probe collect` and `probe probes enable/disable` controls, `probe compare`
-- **Phase 3 — Fine-Grained Instrumentation**: `await`, `invocation`, `block`, `statement`, `loop`, `branch`, `counter`, and safe opt-in `value` probes
+- **Phase 1 — Working Vertical Slice**: Complete
+- **Phase 2 — Dynamic Probe Control & Local Collector**: Complete (32/32 automated unit & live multi-process IPC integration tests passing; disabled-probe overhead measured at `25.7 ns/call` globally disabled, `55.0 ns/call` selectively disabled, `0 B` allocated)
+- **Phase 3 — Fine-Grained Instrumentation** *(Next)*: `await`, `invocation`, `block`, `statement`, `loop`, `branch`, `counter`, and safe opt-in `value` probes
 - **Phase 4 — Enterprise Application Support**: Multi-project solutions, ASP.NET Core & Blazor code-behind, distributed tracing (`Activity` / W3C / OpenTelemetry), Visual Studio F5 debugging workflow
 - **Phase 5 — Advanced Diagnostics**: EventPipe correlation, Razor-generated C# research, Hot Reload study, MCP server, Playwright integration, overhead benchmarks
 

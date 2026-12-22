@@ -1,51 +1,58 @@
 # AI Agent Investigation Workflow
 
-Probe.NET supports iterative, progressive-disclosure performance investigations without overwhelming an LLM context window with raw traces.
+Probe.NET supports iterative, progressive-disclosure performance investigations without overwhelming an LLM context window with raw traces — and without restarting the target application between probe-filtering passes.
 
-## Example Iterative Investigation
+## Workflow 1: Standalone Isolated Run (Batch / CLI)
 
-### Step 1: Discover Targets
 ```powershell
 probe inspect samples/Probe.Sample.Api/Probe.Sample.Api.csproj --json
-```
-Identify high-level entrypoints and application services (`OrderDashboardService`, `CatalogClient`, `PricingService`).
-
-### Step 2: Author & Preview Plan
-Create `plan.json` selecting service namespaces/types with `"probes": ["method"]`, then validate and preview:
-```powershell
-probe plan validate plan.json --json
-probe plan preview plan.json --json
-```
-Inspect `matchedProbes` and `skippedTargets` before building.
-
-### Step 3: Instrument, Build, and Run in Isolation
-```powershell
-probe instrument plan.json --json
+probe plan validate samples/Probe.Sample.Api/sample-plan.json --json
+probe plan preview samples/Probe.Sample.Api/sample-plan.json --json
+probe instrument samples/Probe.Sample.Api/sample-plan.json --json
 probe build --json
 probe run --scenario "Load customer dashboard" --json -- --run-scenario
-```
-Original source files remain completely unchanged.
-
-### Step 4: Compact Summary & Progressive Disclosure
-```powershell
 probe analyze --session latest --top 10 --json
-```
-Examine:
-- `hotspots[].durationMs`: inclusive wall-clock time
-- `hotspots[].calls`: detect N+1 / duplicate calls (e.g. `GetCustomerDiscountAsync` called 4x)
-- `hotspots[].unexplainedElapsedMs`: wall-clock time inside a method NOT explained by instrumented children (computed via child interval union)
-- `hotspots[].parallelOverlapMs`: concurrent overlap across `Task.WhenAll` children
-- `hotspots[].availableProbeTypes`: tells the agent which finer-grained probes (`await`, `invocation`, `loop`, `branch`) exist inside that hotspot for the next iteration
-- `quality`: verify `droppedEvents == 0`, `incompleteSpans == 0`, `orphanSpans == 0`
-
-### Step 5: Drill Down with Bounded Tree & Filtered Query
-```powershell
 probe tree --session latest --depth 4 --json
 probe query --session latest --method "*Discount*" --json
 probe export --session latest --format markdown --output report.md
 ```
 
-### Step 6: Clean Up
+## Workflow 2: Live Collector & Zero-Restart Probe Refinement (Phase 2)
+
+Compile a broad set of probes once into an isolated development build, then narrow or widen active telemetry dynamically while the application keeps running (including multi-process solutions):
+
 ```powershell
-probe clean --all --json
+# 1. Start local user-scoped collector for the workspace
+probe collect start --session live-dashboard --workspace <ws> --json
+
+# 2. Launch instrumented process(es) pointing at the collector pipe
+#    (or attach from Visual Studio with PROBE_COLLECTOR_PIPE set)
+probe run --workspace <ws> --attach -- --run-scenario
+
+# 3. Verify connected processes and compiled-in probes
+probe collect processes --json
+probe probes list --json
+
+# 4. Mute noisy probes dynamically without restarting the app
+probe probes disable --method "*GetCustomerDiscountAsync*" --json
+probe collect clear --json
+probe collect mark --name "Filtered run" --phase start --json
+
+# 5. Pause/resume recording around specific UI actions
+probe collect pause --json
+probe collect resume --json
+
+# 6. Stop recording, inspect chronological timeline, and compare against baseline
+probe collect stop --shutdown --json
+probe timeline --session latest --json
+probe compare --baseline <session-1> --current <session-2> --json
 ```
+
+## Progressive Disclosure Fields
+
+- `hotspots[].durationMs`: inclusive wall-clock elapsed time
+- `hotspots[].calls`: exposes repeated/N+1 service calls
+- `hotspots[].unexplainedElapsedMs`: wall-clock time inside a method not covered by instrumented children (computed via child interval union)
+- `hotspots[].parallelOverlapMs`: concurrent overlap across `Task.WhenAll` branches
+- `hotspots[].availableProbeTypes`: indicates finer-grained probes (`await`, `invocation`, `loop`, `branch`) available inside that hotspot
+- `quality`: explicit accounting for `droppedEvents`, `incompleteSpans`, `orphanSpans`, and `staleSourcesDetected`

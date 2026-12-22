@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
 using Probe.Core.Json;
 using Probe.Core.Telemetry;
 using Probe.Runtime;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Probe.Runtime.Tests;
 
@@ -13,6 +15,13 @@ public sealed class ProbeRuntimeSerialCollection;
 [Collection("ProbeRuntimeSerial")]
 public sealed class ProbeRuntimeTests : IDisposable
 {
+    private readonly ITestOutputHelper _output;
+
+    public ProbeRuntimeTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
     public void Dispose()
     {
         ProbeRuntime.FlushAndShutdown();
@@ -285,5 +294,53 @@ public sealed class ProbeRuntimeTests : IDisposable
         Assert.Equal(ordered[0].InvocationId, ordered[1].ParentInvocationId);
         Assert.Equal(ordered[1].InvocationId, ordered[2].ParentInvocationId);
         Assert.Equal(ordered[2].InvocationId, ordered[3].ParentInvocationId);
+    }
+
+    [Fact]
+    public void DisabledProbeOverhead_ZeroAllocationsAndLowLatency()
+    {
+        const int iterations = 200_000;
+
+        // 1. Globally disabled
+        ProbeRuntime.ConfigureInMemoryForTesting(new ProbeRuntimeOptions { SessionId = "oh-global-off", Enabled = false });
+        for (var i = 0; i < 10_000; i++) { using var _ = ProbeScope.Enter("p-off"); }
+
+        var allocBeforeGlobal = GC.GetAllocatedBytesForCurrentThread();
+        var t0Global = Stopwatch.GetTimestamp();
+        for (var i = 0; i < iterations; i++)
+        {
+            using var scope = ProbeScope.Enter("p-off");
+        }
+        var elapsedGlobal = Stopwatch.GetElapsedTime(t0Global);
+        var allocGlobal = GC.GetAllocatedBytesForCurrentThread() - allocBeforeGlobal;
+        var nsGlobal = elapsedGlobal.TotalNanoseconds / iterations;
+
+        // 2. Globally enabled, single probe selectively disabled
+        ProbeRuntime.ConfigureInMemoryForTesting(
+            new ProbeRuntimeOptions
+            {
+                SessionId = "oh-selective-off",
+                Enabled = true,
+                InitiallyDisabledProbes = ["p-muted"]
+            });
+        for (var i = 0; i < 10_000; i++) { using var _ = ProbeScope.Enter("p-muted"); }
+
+        var allocBeforeSel = GC.GetAllocatedBytesForCurrentThread();
+        var t0Sel = Stopwatch.GetTimestamp();
+        for (var i = 0; i < iterations; i++)
+        {
+            using var scope = ProbeScope.Enter("p-muted");
+        }
+        var elapsedSel = Stopwatch.GetElapsedTime(t0Sel);
+        var allocSel = GC.GetAllocatedBytesForCurrentThread() - allocBeforeSel;
+        var nsSel = elapsedSel.TotalNanoseconds / iterations;
+
+        _output.WriteLine($"Globally disabled probe: {nsGlobal:F1} ns/call, {allocGlobal} bytes allocated across {iterations} calls");
+        _output.WriteLine($"Selectively disabled probe: {nsSel:F1} ns/call, {allocSel} bytes allocated across {iterations} calls");
+
+        Assert.Equal(0, allocGlobal);
+        Assert.Equal(0, allocSel);
+        Assert.True(nsGlobal < 500, $"Expected globally disabled probe < 500 ns/call, got {nsGlobal:F1} ns");
+        Assert.True(nsSel < 2000, $"Expected selectively disabled probe < 2000 ns/call, got {nsSel:F1} ns");
     }
 }

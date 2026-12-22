@@ -21,9 +21,11 @@ public static class ProbeRuntime
     private static volatile bool _captureExceptions = true;
     private static volatile bool _captureThreadId = true;
 
-    private static string _sessionId = "default";
+    private static volatile string _sessionId = "default";
     private static string? _outputPath;
     private static string? _statsPath;
+    private static string? _collectorPipeName;
+    private static string? _manifestPath;
     private static DateTime _startedUtc = DateTime.UtcNow;
     private static int _processId = Environment.ProcessId;
 
@@ -36,7 +38,7 @@ public static class ProbeRuntime
 
     private static Channel<ProbeEventRecord>? _channel;
     private static Thread? _writerThread;
-    private static CancellationTokenSource? _shutdownCts;
+    private static ProbeIpcClient? _ipcClient;
     private static Action<ProbeEventRecord>? _inMemorySink;
     private static bool _hooksRegistered;
 
@@ -55,6 +57,15 @@ public static class ProbeRuntime
         {
             EnsureInitialized();
             return _enabled;
+        }
+    }
+
+    public static bool IsCollectorConnected
+    {
+        get
+        {
+            EnsureInitialized();
+            return _ipcClient?.IsConnected ?? false;
         }
     }
 
@@ -106,7 +117,11 @@ public static class ProbeRuntime
 
     public static bool IsProbeEnabled(string probeId)
     {
-        EnsureInitialized();
+        if (!_initialized)
+        {
+            EnsureInitialized();
+        }
+
         if (!_enabled)
         {
             return false;
@@ -131,6 +146,15 @@ public static class ProbeRuntime
         _enabled = enabled;
     }
 
+    internal static void ApplyRemoteRecordingState(bool recording, string? sessionId)
+    {
+        if (!string.IsNullOrWhiteSpace(sessionId))
+        {
+            _sessionId = sessionId;
+        }
+        _enabled = recording;
+    }
+
     public static void EnableProbe(string probeId)
     {
         EnsureInitialized();
@@ -138,11 +162,31 @@ public static class ProbeRuntime
         _hasOverrides = true;
     }
 
+    public static void EnableProbes(IEnumerable<string> probeIds)
+    {
+        EnsureInitialized();
+        foreach (var id in probeIds)
+        {
+            ProbeOverrides[id] = true;
+            _hasOverrides = true;
+        }
+    }
+
     public static void DisableProbe(string probeId)
     {
         EnsureInitialized();
         ProbeOverrides[probeId] = false;
         _hasOverrides = true;
+    }
+
+    public static void DisableProbes(IEnumerable<string> probeIds)
+    {
+        EnsureInitialized();
+        foreach (var id in probeIds)
+        {
+            ProbeOverrides[id] = false;
+            _hasOverrides = true;
+        }
     }
 
     public static void ResetProbeOverrides()
@@ -153,18 +197,27 @@ public static class ProbeRuntime
         _allowListMode = false;
     }
 
+    public static IReadOnlyDictionary<string, bool> GetProbeOverridesSnapshot()
+    {
+        EnsureInitialized();
+        return new Dictionary<string, bool>(ProbeOverrides, StringComparer.Ordinal);
+    }
+
     public static ProbeRuntimeStatsSnapshot GetStats()
     {
         EnsureInitialized();
+        var ipc = _ipcClient;
         return new ProbeRuntimeStatsSnapshot(
             _sessionId,
             _processId,
             _enabled,
             Interlocked.Read(ref _totalRecorded),
             Interlocked.Read(ref _totalWritten),
-            Interlocked.Read(ref _droppedEvents),
-            Interlocked.Read(ref _writeErrors),
-            _outputPath);
+            Interlocked.Read(ref _droppedEvents) + (ipc?.DroppedCount ?? 0),
+            Interlocked.Read(ref _writeErrors) + (ipc?.ErrorCount ?? 0),
+            _outputPath,
+            _collectorPipeName,
+            ipc?.IsConnected ?? false);
     }
 
     public static void FlushAndShutdown()
@@ -226,6 +279,8 @@ public static class ProbeRuntime
         _sessionId = string.IsNullOrWhiteSpace(options.SessionId) ? "default" : options.SessionId;
         _outputPath = options.OutputPath;
         _statsPath = options.StatsPath;
+        _collectorPipeName = options.CollectorPipeName;
+        _manifestPath = options.ManifestPath;
         _enabled = options.Enabled;
         _captureExceptions = options.CaptureExceptions;
         _captureThreadId = options.CaptureThreadId;
@@ -264,14 +319,20 @@ public static class ProbeRuntime
         Interlocked.Exchange(ref _writeErrors, 0);
         CurrentFrameLocal.Value = null;
 
-        if (string.IsNullOrWhiteSpace(_outputPath) && _inMemorySink is null)
+        var capacity = Math.Max(64, options.BufferCapacity);
+
+        if (!string.IsNullOrWhiteSpace(_collectorPipeName))
+        {
+            _ipcClient = new ProbeIpcClient(_collectorPipeName, _manifestPath, _processId, _startedUtc, capacity);
+        }
+
+        if (string.IsNullOrWhiteSpace(_outputPath) && _inMemorySink is null && _ipcClient is null)
         {
             _channel = null;
             _writerThread = null;
             return;
         }
 
-        var capacity = Math.Max(64, options.BufferCapacity);
         // Use Wait mode so TryWrite() remains non-blocking and returns false when full,
         // enabling exact dropped-event accounting.
         _channel = Channel.CreateBounded<ProbeEventRecord>(new BoundedChannelOptions(capacity)
@@ -281,14 +342,13 @@ public static class ProbeRuntime
             SingleWriter = false
         });
 
-        _shutdownCts = new CancellationTokenSource();
         var reader = _channel.Reader;
         var outputPath = _outputPath;
         var sink = _inMemorySink;
-        var sessionId = _sessionId;
+        var ipcClient = _ipcClient;
         var processId = _processId;
 
-        _writerThread = new Thread(() => WriterLoop(reader, outputPath, sink, sessionId, processId))
+        _writerThread = new Thread(() => WriterLoop(reader, outputPath, sink, ipcClient, processId))
         {
             IsBackground = true,
             Name = "Probe.Runtime.Writer"
@@ -300,8 +360,10 @@ public static class ProbeRuntime
     {
         var channel = _channel;
         var writerThread = _writerThread;
+        var ipcClient = _ipcClient;
         _channel = null;
         _writerThread = null;
+        _ipcClient = null;
 
         try
         {
@@ -315,10 +377,29 @@ public static class ProbeRuntime
         {
             // Never throw during shutdown.
         }
-        finally
+
+        if (ipcClient is not null)
         {
-            _shutdownCts?.Dispose();
-            _shutdownCts = null;
+            try
+            {
+                var finalStats = new ProbeRuntimeStatsSnapshot(
+                    _sessionId,
+                    _processId,
+                    _enabled,
+                    Interlocked.Read(ref _totalRecorded),
+                    Interlocked.Read(ref _totalWritten),
+                    Interlocked.Read(ref _droppedEvents) + ipcClient.DroppedCount,
+                    Interlocked.Read(ref _writeErrors) + ipcClient.ErrorCount,
+                    _outputPath,
+                    _collectorPipeName,
+                    ipcClient.IsConnected);
+                ipcClient.SendStatsNow(finalStats);
+                ipcClient.FlushAndDispose(TimeSpan.FromSeconds(2));
+            }
+            catch
+            {
+                // Fail-safe shutdown.
+            }
         }
 
         WriteStatsFileSafely();
@@ -328,7 +409,7 @@ public static class ProbeRuntime
         ChannelReader<ProbeEventRecord> reader,
         string? outputPath,
         Action<ProbeEventRecord>? inMemorySink,
-        string sessionId,
+        ProbeIpcClient? ipcClient,
         int processId)
     {
         StreamWriter? writer = null;
@@ -356,15 +437,27 @@ public static class ProbeRuntime
                     try
                     {
                         inMemorySink?.Invoke(record);
-                        if (writer is not null)
+
+                        string? eventJson = null;
+                        if (writer is not null || ipcClient is not null)
                         {
-                            WriteJsonLine(writer, record, sessionId, processId, freq);
+                            eventJson = SerializeEventJson(record, _sessionId, processId, freq);
+                        }
+
+                        if (writer is not null && eventJson is not null)
+                        {
+                            writer.WriteLine(eventJson);
                             batchCount++;
                             if (batchCount >= 256)
                             {
                                 writer.Flush();
                                 batchCount = 0;
                             }
+                        }
+
+                        if (ipcClient is not null && eventJson is not null)
+                        {
+                            ipcClient.TryEnqueueJsonLine($"{{\"type\":\"event\",\"payload\":{eventJson}}}");
                         }
 
                         Interlocked.Increment(ref _totalWritten);
@@ -408,8 +501,7 @@ public static class ProbeRuntime
         }
     }
 
-    private static void WriteJsonLine(
-        StreamWriter writer,
+    private static string SerializeEventJson(
         in ProbeEventRecord record,
         string sessionId,
         int processId,
@@ -457,7 +549,7 @@ public static class ProbeRuntime
             json.WriteEndObject();
         }
 
-        writer.WriteLine(Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length));
+        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
     }
 
     private static void WriteStatsFileSafely()
@@ -511,13 +603,15 @@ public static class ProbeRuntime
     {
         var outputPath = Environment.GetEnvironmentVariable("PROBE_OUTPUT_PATH");
         var statsPath = Environment.GetEnvironmentVariable("PROBE_STATS_PATH");
+        var collectorPipe = Environment.GetEnvironmentVariable("PROBE_COLLECTOR_PIPE");
+        var manifestPath = Environment.GetEnvironmentVariable("PROBE_MANIFEST_PATH");
         var sessionId = Environment.GetEnvironmentVariable("PROBE_SESSION_ID") ?? "default";
         var enabledEnv = Environment.GetEnvironmentVariable("PROBE_ENABLED");
 
         var enabled = enabledEnv is not null
             ? enabledEnv.Equals("1", StringComparison.OrdinalIgnoreCase) ||
               enabledEnv.Equals("true", StringComparison.OrdinalIgnoreCase)
-            : !string.IsNullOrWhiteSpace(outputPath);
+            : !string.IsNullOrWhiteSpace(outputPath) || !string.IsNullOrWhiteSpace(collectorPipe);
 
         if (string.IsNullOrWhiteSpace(statsPath) && !string.IsNullOrWhiteSpace(outputPath))
         {
@@ -545,6 +639,8 @@ public static class ProbeRuntime
             SessionId = sessionId,
             OutputPath = outputPath,
             StatsPath = statsPath,
+            CollectorPipeName = collectorPipe,
+            ManifestPath = manifestPath,
             Enabled = enabled,
             BufferCapacity = capacity,
             CaptureExceptions = captureExceptions,

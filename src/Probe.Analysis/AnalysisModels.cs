@@ -1,3 +1,4 @@
+using Probe.Core.Collector;
 using Probe.Core.Telemetry;
 
 namespace Probe.Analysis;
@@ -11,6 +12,7 @@ public sealed class AnalysisReport
     public List<HotspotEntry> Hotspots { get; set; } = [];
     public List<SymbolStats> Symbols { get; set; } = [];
     public List<CallTreeNode> CallTree { get; set; } = [];
+    public List<ScenarioMarker> Markers { get; set; } = [];
     public SessionQuality Quality { get; set; } = new();
     public string MeasurementNote { get; set; } =
         "Durations represent observed wall-clock elapsed time. Exclusive/unexplained elapsed time is calculated via union of direct child intervals and is not CPU time.";

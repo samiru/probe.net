@@ -43,6 +43,8 @@ public sealed class ProbeRuntimeOptions
     public string SessionId { get; set; } = "default";
     public string? OutputPath { get; set; }
     public string? StatsPath { get; set; }
+    public string? CollectorPipeName { get; set; }
+    public string? ManifestPath { get; set; }
     public bool Enabled { get; set; }
     public int BufferCapacity { get; set; } = 65536;
     public bool CaptureExceptions { get; set; } = true;
@@ -59,4 +61,6 @@ public sealed record ProbeRuntimeStatsSnapshot(
     long TotalWritten,
     long DroppedEvents,
     long WriteErrors,
-    string? OutputPath);
+    string? OutputPath,
+    string? CollectorPipeName = null,
+    bool CollectorConnected = false);

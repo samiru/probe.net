@@ -31,7 +31,9 @@ public static class CommandLineParser
     {
         "--project", "--solution", "--workspace", "--session", "--scenario",
         "--depth", "--top", "--method", "--type", "--namespace", "--probe",
-        "--min-ms", "--format", "--output", "--buffer-capacity"
+        "--min-ms", "--format", "--output", "--buffer-capacity",
+        "--pipe", "--manifest", "--id", "--name", "--phase", "--details",
+        "--limit", "--baseline", "--current"
     };
 
     public static ParsedArgs Parse(string[] args)

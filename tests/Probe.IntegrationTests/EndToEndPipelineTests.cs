@@ -6,6 +6,10 @@ using Xunit;
 
 namespace Probe.IntegrationTests;
 
+[CollectionDefinition("ProbeCliSerial", DisableParallelization = true)]
+public sealed class ProbeCliSerialCollection;
+
+[Collection("ProbeCliSerial")]
 public sealed class EndToEndPipelineTests
 {
     private static string FindRepoRoot()

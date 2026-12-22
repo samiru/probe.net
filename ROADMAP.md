@@ -20,14 +20,15 @@ Deliver an end-to-end CLI pipeline producing real measurements from a sample app
 - `samples/Probe.Sample.Api`: Sample app with deliberate performance bottlenecks (sequential independent awaits, parallel awaits, duplicate service calls, CPU-bound work, repeated LINQ enumeration, exceptions/cancellation)
 - Comprehensive automated unit and integration tests comparing original vs. instrumented observable behavior
 
-## Phase 2 — Dynamic Probe Control & Local Collector
-- Local user-scoped named pipe IPC server/client (`Probe.Collector` <-> `Probe.Runtime`)
-- Multi-process investigation sessions
-- Runtime commands: `probe collect start|stop|pause|resume|clear|mark`, `probe probes list|enable|disable|reset`
-- Scenario boundaries and filtered queries without restarting the target process
-- SQLite optional index for large sessions
+## Phase 2 — Dynamic Probe Control & Local Collector (Complete)
+- [x] Local user-scoped named pipe IPC server/client (`Probe.Collector` <-> `Probe.Runtime`, `PipeOptions.CurrentUserOnly`)
+- [x] Multi-process investigation sessions (concurrent instrumented processes streaming into one session)
+- [x] Runtime commands: `probe collect serve|start|stop|pause|resume|clear|mark|status|processes`, `probe probes list|enable|disable|reset`
+- [x] Scenario boundaries (`markers.jsonl`), chronological `probe timeline`, and baseline diffing (`probe compare`)
+- [x] Measured and documented disabled-probe overhead (`25.7 ns/call` global off, `55.0 ns/call` selective off, `0 B` allocated)
+- [ ] SQLite optional index for very large sessions (deferred until session sizes warrant indexing)
 
-## Phase 3 — Fine-Grained Instrumentation
+## Phase 3 — Fine-Grained Instrumentation (Next)
 - Await probes (preserving `ConfigureAwait`, cancellation, exceptions, `ValueTask` single-consumption)
 - Invocation probes (without closure/delegate allocations)
 - Block and statement probes (with scope and control-flow validation)

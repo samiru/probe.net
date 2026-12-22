@@ -87,16 +87,21 @@ flowchart LR
 - Copies `Probe.Runtime.dll` into `_probe_runtime/` inside the isolated workspace and injects an explicit `<Reference Include="Probe.Runtime"><HintPath>...</HintPath></Reference>` into instrumented `.csproj` files (compatible with Central Package Management and offline builds).
 - Overwrites only the instrumented `.cs` files inside the isolated workspace and compiles via `dotnet build`.
 
-### 4. Runtime Telemetry & Async Correlation (`Probe.Runtime`)
-- `ProbeScope` is a `struct` (zero heap allocation when disabled; minimal overhead when enabled).
+### 4. Runtime Telemetry, Async Correlation & Live IPC (`Probe.Runtime`)
+- `ProbeScope` is a `struct` (zero heap allocation when disabled: measured **25.7 ns/call** globally disabled and **55.0 ns/call** selectively disabled in Debug builds).
 - Uses `Stopwatch.GetTimestamp()` for monotonic durations and `DateTime.UtcNow.Ticks` for cross-process correlation.
 - Uses `AsyncLocal<InvocationFrame?>` with immutable `InvocationFrame` records so nested `await`s and parallel `Task.WhenAll` branches accurately preserve parent-child relationships without sibling corruption.
-- Non-blocking writes to a bounded `Channel<ProbeEventRecord>` (`BoundedChannelFullMode.DropWrite`) drained by a dedicated background thread writing JSONL.
-- Tracks dropped events and flushes gracefully on process exit (`ProcessExit` / `AssemblyLoadContext.Unloading` / explicit flush).
-- Supports dynamic per-probe enable/disable flags in memory (`ConcurrentDictionary` / bitset) ready for Phase 2 IPC control.
+- Non-blocking writes to a bounded `Channel<ProbeEventRecord>` (`BoundedChannelFullMode.Wait` + `TryWrite`) drained by a dedicated background thread writing JSONL and/or streaming over a user-scoped named pipe (`ProbeIpcClient`, `PipeOptions.CurrentUserOnly`).
+- Supports dynamic per-probe enable/disable flags and live recording pause/resume pushed over the runtime pipe without restarting the target process, with atomic `hello` / `hello_ack` startup synchronization.
 
-### 5. Analysis Engine (`Probe.Analysis`)
+### 5. Local Collector & Multi-Process Sessions (`Probe.Collector`)
+- `ProbeCollectorServer` exposes two user-scoped named pipes (`<prefix>-control` and `<prefix>-runtime`) with `PipeOptions.CurrentUserOnly`.
+- Accepts multiple concurrent instrumented processes into a single investigation session (`events-<pid>.jsonl`, `stats-<pid>.json`, `markers.jsonl`, merged `manifest.json`).
+- Supports `start`, `stop`, `pause`, `resume`, `clear`, `mark`, `status`, `processes`, and live wildcard probe control (`probes.list`, `probes.enable`, `probes.disable`, `probes.reset`).
+
+### 6. Analysis Engine (`Probe.Analysis`)
 - Builds call trees from `InvocationId` / `ParentInvocationId` and `TraceId` / `SpanId` / `ParentSpanId`.
 - Calculates **exclusive elapsed time** via the **union of child execution intervals** clamped to the parent interval—never naive subtraction of child duration sums—so concurrent `Task.WhenAll` children are handled accurately.
 - Reports `parallelOverlapMs`, `unexplainedElapsedMs`, percentiles (`Min`, `Mean`, `Median`, `P90`, `P95`, `P99`, `Max`), exception/cancellation counts, `droppedEvents`, and `incompleteSpans`.
+- Provides chronological `TimelineReport` (interleaving spans and `ScenarioMarker`s) and `SessionComparisonReport` (`improved`/`regressed`/`unchanged`/`added`/`removed`) for before/after optimization verification.
 - Distinguishes observed elapsed wall-clock metrics from CPU time or inferred causes.

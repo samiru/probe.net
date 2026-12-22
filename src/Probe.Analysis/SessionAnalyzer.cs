@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Probe.Core.Collector;
 using Probe.Core.Manifest;
 using Probe.Core.Planning;
 using Probe.Core.Telemetry;
@@ -14,7 +15,8 @@ public sealed class SessionAnalyzer
         IReadOnlyList<RuntimeProcessStats> processStats,
         SessionMetadata? metadata = null,
         int topHotspots = 20,
-        int maxTreeDepth = 16)
+        int maxTreeDepth = 16,
+        IReadOnlyList<ScenarioMarker>? markers = null)
     {
         var probeMap = manifest.Probes.ToDictionary(p => p.ProbeId, StringComparer.Ordinal);
         var quality = new SessionQuality
@@ -194,6 +196,7 @@ public sealed class SessionAnalyzer
             Hotspots = hotspots,
             Symbols = symbolStatsList,
             CallTree = callTree,
+            Markers = markers?.ToList() ?? [],
             Quality = quality
         };
     }
