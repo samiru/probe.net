@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "session": "investigate-sample-dashboard",
+  "solution": "Probe.Sample.Api.csproj",
+  "targets": [
+    {
+      "project": "Probe.Sample.Api",
+      "namespace": "Probe.Sample.Api.Services",
+      "probes": [
+        "method"
+      ]
+    }
+  ],
+  "exclude": [
+    "*.Tests",
+    "*.Designer.cs"
+  ],
+  "options": {
+    "captureArguments": false,
+    "captureReturnValues": false,
+    "captureExceptions": true,
+    "captureThreadId": true,
+    "captureTimestamp": true
+  }
+}

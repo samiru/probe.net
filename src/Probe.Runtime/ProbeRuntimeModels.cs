@@ -1,0 +1,62 @@
+namespace Probe.Runtime;
+
+internal readonly record struct ProbeEventRecord(
+    long InvocationId,
+    long? ParentInvocationId,
+    string TraceId,
+    string SpanId,
+    string? ParentSpanId,
+    string ProbeId,
+    string EventType,
+    long StartUtcTicks,
+    long StartTimestamp,
+    long EndTimestamp,
+    int ThreadId,
+    byte Outcome,
+    string? ExceptionType);
+
+internal sealed class InvocationFrame
+{
+    public InvocationFrame(
+        long invocationId,
+        long? parentInvocationId,
+        string traceId,
+        string spanId,
+        string? parentSpanId)
+    {
+        InvocationId = invocationId;
+        ParentInvocationId = parentInvocationId;
+        TraceId = traceId;
+        SpanId = spanId;
+        ParentSpanId = parentSpanId;
+    }
+
+    public long InvocationId { get; }
+    public long? ParentInvocationId { get; }
+    public string TraceId { get; }
+    public string SpanId { get; }
+    public string? ParentSpanId { get; }
+}
+
+public sealed class ProbeRuntimeOptions
+{
+    public string SessionId { get; set; } = "default";
+    public string? OutputPath { get; set; }
+    public string? StatsPath { get; set; }
+    public bool Enabled { get; set; }
+    public int BufferCapacity { get; set; } = 65536;
+    public bool CaptureExceptions { get; set; } = true;
+    public bool CaptureThreadId { get; set; } = true;
+    public IReadOnlyCollection<string>? InitiallyDisabledProbes { get; set; }
+    public IReadOnlyCollection<string>? InitiallyEnabledProbesOnly { get; set; }
+}
+
+public sealed record ProbeRuntimeStatsSnapshot(
+    string SessionId,
+    int ProcessId,
+    bool IsEnabled,
+    long TotalRecorded,
+    long TotalWritten,
+    long DroppedEvents,
+    long WriteErrors,
+    string? OutputPath);

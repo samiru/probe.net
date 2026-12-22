@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Probe.Cli</RootNamespace>
+    <AssemblyName>probe</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Probe.Core\Probe.Core.csproj" />
+    <ProjectReference Include="..\Probe.Roslyn\Probe.Roslyn.csproj" />
+    <ProjectReference Include="..\Probe.Build\Probe.Build.csproj" />
+    <ProjectReference Include="..\Probe.Collector\Probe.Collector.csproj" />
+    <ProjectReference Include="..\Probe.Analysis\Probe.Analysis.csproj" />
+  </ItemGroup>
+</Project>

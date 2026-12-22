@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Probe.Build</RootNamespace>
+    <AssemblyName>Probe.Build</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Probe.Core\Probe.Core.csproj" />
+    <ProjectReference Include="..\Probe.Roslyn\Probe.Roslyn.csproj" />
+    <ProjectReference Include="..\Probe.Runtime\Probe.Runtime.csproj" />
+  </ItemGroup>
+</Project>

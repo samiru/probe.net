@@ -1,0 +1,50 @@
+# Probe.NET Roadmap
+
+## Phase 0 — Technical Feasibility (Complete)
+Validate core technical risks with executable code and automated tests:
+- [x] Inspect local .NET SDKs, runtimes, targeting packs, and NuGet environment
+- [x] Validate `MSBuildLocator` + `MSBuildWorkspace` loading `.sln` / `.csproj` with SDK `11.0.101` and Roslyn `5.0.0`
+- [x] Validate `CSharpSyntaxRewriter` method rewriting + in-memory Roslyn compilation verification + `#line` directive mapping
+- [x] Validate `AsyncLocal<InvocationFrame>` correlation across nested `async`/`await`, `Task.WhenAll`, `ConfigureAwait(false)`, cancellation, and exceptions
+- [x] Validate isolated workspace build with `Probe.Runtime.dll` injection leaving original Git working tree untouched
+
+## Phase 1 — Working Vertical Slice (Complete)
+Deliver an end-to-end CLI pipeline producing real measurements from a sample application:
+- `Probe.Core`: JSON instrumentation plan, JSON Schema, validator, probe manifest, telemetry DTOs, SHA-256 staleness checksums
+- `Probe.Runtime`: `ProbeScope`, `AsyncLocal` frame tracking, bounded channel JSONL writer, dynamic enable/disable registry, fail-safe shutdown
+- `Probe.Roslyn`: Solution/project inspector, symbol resolver, plan preview/matcher, `MethodProbeRewriter` (sync + async Task/ValueTask + expression-bodied + unsupported construct reporting)
+- `Probe.Build`: Disposable isolated workspace builder, `Probe.Runtime` reference injection, `dotnet build` execution, stale artifact detection
+- `Probe.Collector`: Local session store, JSONL reader, instrumented process launcher
+- `Probe.Analysis`: Call tree reconstruction, interval-union exclusive elapsed time, percentile stats, hotspot ranking, progressive disclosure report, Markdown/JSON export
+- `Probe.Cli`: `inspect`, `symbols`, `plan validate`, `plan preview`, `instrument`, `build`, `run`, `sessions list`, `analyze`, `tree`, `hotspots`, `query`, `export`, `clean`
+- `samples/Probe.Sample.Api`: Sample app with deliberate performance bottlenecks (sequential independent awaits, parallel awaits, duplicate service calls, CPU-bound work, repeated LINQ enumeration, exceptions/cancellation)
+- Comprehensive automated unit and integration tests comparing original vs. instrumented observable behavior
+
+## Phase 2 — Dynamic Probe Control & Local Collector
+- Local user-scoped named pipe IPC server/client (`Probe.Collector` <-> `Probe.Runtime`)
+- Multi-process investigation sessions
+- Runtime commands: `probe collect start|stop|pause|resume|clear|mark`, `probe probes list|enable|disable|reset`
+- Scenario boundaries and filtered queries without restarting the target process
+- SQLite optional index for large sessions
+
+## Phase 3 — Fine-Grained Instrumentation
+- Await probes (preserving `ConfigureAwait`, cancellation, exceptions, `ValueTask` single-consumption)
+- Invocation probes (without closure/delegate allocations)
+- Block and statement probes (with scope and control-flow validation)
+- Loop probes (aggregated iteration count, total/avg/max/sampled durations)
+- Branch and counter probes
+- Value probes (opt-in, safe metadata only)
+
+## Phase 4 — Enterprise Application Support
+- Multi-project solution graphs, linked files, multi-targeting, conditional compilation
+- ASP.NET Core middleware/endpoint correlation and Blazor code-behind lifecycle instrumentation (`samples/Probe.Sample.Blazor`)
+- Distributed tracing via `System.Diagnostics.Activity` and W3C Trace Context / OpenTelemetry integration
+- Visual Studio debugging workflow (Workflow B: open isolated solution, F5, attach collector)
+
+## Phase 5 — Advanced Diagnostics & Ecosystem
+- EventPipe correlation (CPU sampling, GC, allocations, lock contention, thread pool)
+- Razor-generated `.g.cs` instrumentation research
+- Hot Reload feasibility study
+- MCP server over `Probe` application services
+- Playwright browser-paint integration
+- Performance benchmark suite (`Probe.Benchmarks`) with published measured overhead

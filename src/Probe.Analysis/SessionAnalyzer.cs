@@ -1,0 +1,408 @@
+using System.Globalization;
+using System.Text;
+using Probe.Core.Manifest;
+using Probe.Core.Planning;
+using Probe.Core.Telemetry;
+
+namespace Probe.Analysis;
+
+public sealed class SessionAnalyzer
+{
+    public AnalysisReport Analyze(
+        ProbeManifest manifest,
+        IReadOnlyList<ProbeEvent> events,
+        IReadOnlyList<RuntimeProcessStats> processStats,
+        SessionMetadata? metadata = null,
+        int topHotspots = 20,
+        int maxTreeDepth = 16)
+    {
+        var probeMap = manifest.Probes.ToDictionary(p => p.ProbeId, StringComparer.Ordinal);
+        var quality = new SessionQuality
+        {
+            DroppedEvents = processStats.Sum(s => s.DroppedEvents),
+            WriteErrors = processStats.Sum(s => s.WriteErrors),
+            StaleSourcesDetected = StalenessChecker.Check(manifest).Count > 0
+        };
+
+        if (quality.DroppedEvents > 0)
+        {
+            quality.Notes.Add($"{quality.DroppedEvents} event(s) were dropped due to bounded channel overflow; call trees and totals may be incomplete.");
+        }
+        if (quality.StaleSourcesDetected)
+        {
+            quality.Notes.Add("Original source files have changed since this session was instrumented.");
+        }
+
+        // Index events by (ProcessId, InvocationId)
+        var eventByKey = new Dictionary<(int ProcessId, long InvocationId), ProbeEvent>();
+        var childrenByParent = new Dictionary<(int ProcessId, long InvocationId), List<ProbeEvent>>();
+
+        foreach (var ev in events)
+        {
+            if (ev.EndTimestamp < ev.StartTimestamp || ev.TimestampFrequency <= 0)
+            {
+                quality.IncompleteSpans++;
+            }
+
+            if (!probeMap.ContainsKey(ev.ProbeId))
+            {
+                quality.UnknownProbeEvents++;
+            }
+
+            var key = (ev.ProcessId, ev.InvocationId);
+            eventByKey[key] = ev;
+
+            if (ev.ParentInvocationId.HasValue)
+            {
+                var parentKey = (ev.ProcessId, ev.ParentInvocationId.Value);
+                if (!childrenByParent.TryGetValue(parentKey, out var list))
+                {
+                    list = [];
+                    childrenByParent[parentKey] = list;
+                }
+                list.Add(ev);
+            }
+        }
+
+        // Identify roots and orphan spans
+        var rootEvents = new List<ProbeEvent>();
+        foreach (var ev in events)
+        {
+            if (!ev.ParentInvocationId.HasValue)
+            {
+                rootEvents.Add(ev);
+            }
+            else if (!eventByKey.ContainsKey((ev.ProcessId, ev.ParentInvocationId.Value)))
+            {
+                quality.OrphanSpans++;
+                rootEvents.Add(ev);
+            }
+        }
+
+        if (quality.OrphanSpans > 0)
+        {
+            quality.Notes.Add($"{quality.OrphanSpans} span(s) referenced missing parent invocations.");
+        }
+
+        // Compute exclusive elapsed and parallel overlap for every invocation
+        var exclusiveMsByKey = new Dictionary<(int ProcessId, long InvocationId), double>();
+        var overlapMsByKey = new Dictionary<(int ProcessId, long InvocationId), double>();
+
+        foreach (var ev in events)
+        {
+            var key = (ev.ProcessId, ev.InvocationId);
+            var freq = ev.TimestampFrequency > 0 ? (double)ev.TimestampFrequency : 10_000_000.0;
+
+            childrenByParent.TryGetValue(key, out var directChildren);
+            var childIntervals = directChildren is null
+                ? Enumerable.Empty<(long Start, long End)>()
+                : directChildren.Select(c => (c.StartTimestamp, c.EndTimestamp));
+
+            var union = IntervalUnionCalculator.Compute(ev.StartTimestamp, ev.EndTimestamp, childIntervals);
+            exclusiveMsByKey[key] = Math.Round(union.ExclusiveTicks * 1000.0 / freq, 4);
+            overlapMsByKey[key] = Math.Round(union.ParallelOverlapTicks * 1000.0 / freq, 4);
+        }
+
+        // Session wall-clock duration
+        double sessionDurationMs = 0;
+        long minStartUtcTicks = events.Count > 0 ? events.Min(e => e.StartUtcTicks) : 0;
+        if (events.Count > 0)
+        {
+            var minUtc = events.Min(e => e.StartUtcTicks);
+            var maxEndUtc = events.Max(e => e.StartUtcTicks + (long)(e.DurationMs * TimeSpan.TicksPerMillisecond));
+            sessionDurationMs = Math.Round(Math.Max(0, (maxEndUtc - minUtc) / (double)TimeSpan.TicksPerMillisecond), 3);
+        }
+
+        // Build call tree
+        var callTree = rootEvents
+            .OrderBy(e => e.StartUtcTicks)
+            .ThenBy(e => e.InvocationId)
+            .Select(r => BuildTreeNode(r, minStartUtcTicks, probeMap, childrenByParent, exclusiveMsByKey, overlapMsByKey, currentDepth: 1, maxDepth: maxTreeDepth))
+            .ToList();
+
+        // Aggregate per probe/symbol
+        var symbolStatsList = new List<SymbolStats>();
+        foreach (var group in events.GroupBy(e => e.ProbeId, StringComparer.Ordinal))
+        {
+            probeMap.TryGetValue(group.Key, out var meta);
+            var durations = group.Select(e => e.DurationMs).OrderBy(d => d).ToList();
+            var totalElapsed = durations.Sum();
+            var totalExclusive = group.Sum(e => exclusiveMsByKey[(e.ProcessId, e.InvocationId)]);
+            var totalOverlap = group.Sum(e => overlapMsByKey[(e.ProcessId, e.InvocationId)]);
+
+            symbolStatsList.Add(new SymbolStats
+            {
+                ProbeId = group.Key,
+                Symbol = meta?.SymbolDisplay ?? group.Key,
+                Signature = meta?.Signature ?? group.Key,
+                Namespace = meta?.Namespace ?? string.Empty,
+                Type = meta?.Type ?? string.Empty,
+                Method = meta?.Method ?? group.Key,
+                File = meta?.RelativeFilePath ?? string.Empty,
+                Line = meta?.StartLine ?? 0,
+                IsAsync = meta?.IsAsync ?? false,
+                Calls = durations.Count,
+                TotalElapsedMs = Math.Round(totalElapsed, 3),
+                MinMs = Math.Round(durations[0], 3),
+                MaxMs = Math.Round(durations[^1], 3),
+                MeanMs = Math.Round(totalElapsed / durations.Count, 3),
+                MedianMs = Math.Round(IntervalUnionCalculator.Percentile(durations, 0.50), 3),
+                P90Ms = Math.Round(IntervalUnionCalculator.Percentile(durations, 0.90), 3),
+                P95Ms = Math.Round(IntervalUnionCalculator.Percentile(durations, 0.95), 3),
+                P99Ms = Math.Round(IntervalUnionCalculator.Percentile(durations, 0.99), 3),
+                TotalExclusiveMs = Math.Round(totalExclusive, 3),
+                TotalParallelOverlapMs = Math.Round(totalOverlap, 3),
+                ExceptionCount = group.Count(e => e.Outcome == ProbeEventOutcome.Faulted),
+                CancellationCount = group.Count(e => e.Outcome == ProbeEventOutcome.Canceled),
+                AvailableProbeTypes = meta?.AvailableProbeTypes ?? []
+            });
+        }
+
+        symbolStatsList = symbolStatsList
+            .OrderByDescending(s => s.TotalElapsedMs)
+            .ThenBy(s => s.Symbol, StringComparer.Ordinal)
+            .ToList();
+
+        var hotspots = symbolStatsList
+            .Take(Math.Max(1, topHotspots))
+            .Select(s => new HotspotEntry
+            {
+                ProbeId = s.ProbeId,
+                Symbol = s.Symbol,
+                Signature = s.Signature,
+                DurationMs = s.TotalElapsedMs,
+                Calls = s.Calls,
+                File = s.File,
+                Line = s.Line,
+                UnexplainedElapsedMs = s.TotalExclusiveMs,
+                ParallelOverlapMs = s.TotalParallelOverlapMs,
+                MeanMs = s.MeanMs,
+                P95Ms = s.P95Ms,
+                MaxMs = s.MaxMs,
+                Exceptions = s.ExceptionCount,
+                Cancellations = s.CancellationCount,
+                AvailableProbeTypes = s.AvailableProbeTypes
+            })
+            .ToList();
+
+        return new AnalysisReport
+        {
+            Session = metadata?.SessionId ?? manifest.Session,
+            Scenario = metadata?.Scenario,
+            DurationMs = sessionDurationMs,
+            EventCount = events.Count,
+            Hotspots = hotspots,
+            Symbols = symbolStatsList,
+            CallTree = callTree,
+            Quality = quality
+        };
+    }
+
+    public QueryResult Query(
+        ProbeManifest manifest,
+        IReadOnlyList<ProbeEvent> events,
+        IReadOnlyList<RuntimeProcessStats> processStats,
+        QueryFilter filter,
+        SessionMetadata? metadata = null)
+    {
+        var fullReport = Analyze(manifest, events, processStats, metadata, topHotspots: int.MaxValue, maxTreeDepth: 64);
+        var probeMap = manifest.Probes.ToDictionary(p => p.ProbeId, StringComparer.Ordinal);
+        var exclusiveLookup = new Dictionary<(int, long), double>();
+        FlattenExclusiveLookup(fullReport.CallTree, exclusiveLookup);
+
+        var matchedSymbols = fullReport.Symbols.Where(s => MatchesFilter(s, filter)).ToList();
+        var matchedProbeIds = matchedSymbols.Select(s => s.ProbeId).ToHashSet(StringComparer.Ordinal);
+
+        var matchedInvocations = new List<QueriedInvocation>();
+        foreach (var ev in events)
+        {
+            if (!matchedProbeIds.Contains(ev.ProbeId))
+            {
+                continue;
+            }
+            if (filter.Outcome.HasValue && ev.Outcome != filter.Outcome.Value)
+            {
+                continue;
+            }
+            if (filter.MinDurationMs.HasValue && ev.DurationMs < filter.MinDurationMs.Value)
+            {
+                continue;
+            }
+
+            probeMap.TryGetValue(ev.ProbeId, out var meta);
+            exclusiveLookup.TryGetValue((ev.ProcessId, ev.InvocationId), out var excl);
+
+            matchedInvocations.Add(new QueriedInvocation
+            {
+                InvocationId = ev.InvocationId,
+                ParentInvocationId = ev.ParentInvocationId,
+                ProbeId = ev.ProbeId,
+                Symbol = meta?.SymbolDisplay ?? ev.ProbeId,
+                File = meta?.RelativeFilePath ?? string.Empty,
+                Line = meta?.StartLine ?? 0,
+                DurationMs = Math.Round(ev.DurationMs, 3),
+                ExclusiveElapsedMs = Math.Round(excl, 3),
+                Outcome = ev.Outcome,
+                ExceptionType = ev.ExceptionType,
+                ThreadId = ev.ThreadId
+            });
+        }
+
+        return new QueryResult
+        {
+            Session = fullReport.Session,
+            MatchedEventCount = matchedInvocations.Count,
+            MatchedSymbols = matchedSymbols,
+            Invocations = matchedInvocations.OrderByDescending(i => i.DurationMs).ToList()
+        };
+    }
+
+    private static bool MatchesFilter(SymbolStats s, QueryFilter f)
+    {
+        if (!string.IsNullOrWhiteSpace(f.ProbeId) &&
+            !string.Equals(s.ProbeId, f.ProbeId, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (!string.IsNullOrWhiteSpace(f.MethodPattern) &&
+            !GlobMatcher.IsMatch(s.Method, f.MethodPattern) &&
+            !GlobMatcher.IsMatch(s.Symbol, f.MethodPattern) &&
+            !s.Method.Contains(f.MethodPattern, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (!string.IsNullOrWhiteSpace(f.TypePattern) &&
+            !GlobMatcher.IsMatch(s.Type, f.TypePattern) &&
+            !s.Type.Contains(f.TypePattern, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (!string.IsNullOrWhiteSpace(f.NamespacePattern) &&
+            !GlobMatcher.IsMatch(s.Namespace, f.NamespacePattern) &&
+            !s.Namespace.Contains(f.NamespacePattern, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private static void FlattenExclusiveLookup(IEnumerable<CallTreeNode> nodes, Dictionary<(int, long), double> map)
+    {
+        foreach (var n in nodes)
+        {
+            map[(n.ProcessId, n.InvocationId)] = n.ExclusiveElapsedMs;
+            FlattenExclusiveLookup(n.Children, map);
+        }
+    }
+
+    private static CallTreeNode BuildTreeNode(
+        ProbeEvent ev,
+        long minStartUtcTicks,
+        Dictionary<string, ProbeMetadata> probeMap,
+        Dictionary<(int, long), List<ProbeEvent>> childrenByParent,
+        Dictionary<(int, long), double> exclusiveMsByKey,
+        Dictionary<(int, long), double> overlapMsByKey,
+        int currentDepth,
+        int maxDepth)
+    {
+        probeMap.TryGetValue(ev.ProbeId, out var meta);
+        var key = (ev.ProcessId, ev.InvocationId);
+
+        var node = new CallTreeNode
+        {
+            InvocationId = ev.InvocationId,
+            ProcessId = ev.ProcessId,
+            ProbeId = ev.ProbeId,
+            Symbol = meta?.SymbolDisplay ?? ev.ProbeId,
+            Signature = meta?.Signature ?? ev.ProbeId,
+            File = meta?.RelativeFilePath ?? string.Empty,
+            Line = meta?.StartLine ?? 0,
+            StartOffsetMs = Math.Round((ev.StartUtcTicks - minStartUtcTicks) / (double)TimeSpan.TicksPerMillisecond, 3),
+            DurationMs = Math.Round(ev.DurationMs, 3),
+            ExclusiveElapsedMs = exclusiveMsByKey[key],
+            ParallelOverlapMs = overlapMsByKey[key],
+            Outcome = ev.Outcome,
+            ExceptionType = ev.ExceptionType,
+            ThreadId = ev.ThreadId
+        };
+
+        if (currentDepth < maxDepth && childrenByParent.TryGetValue(key, out var children))
+        {
+            foreach (var child in children.OrderBy(c => c.StartTimestamp).ThenBy(c => c.InvocationId))
+            {
+                node.Children.Add(BuildTreeNode(
+                    child,
+                    minStartUtcTicks,
+                    probeMap,
+                    childrenByParent,
+                    exclusiveMsByKey,
+                    overlapMsByKey,
+                    currentDepth + 1,
+                    maxDepth));
+            }
+        }
+
+        return node;
+    }
+}
+
+public static class MarkdownReportExporter
+{
+    public static string Export(AnalysisReport report)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"# Probe.NET Performance Report — `{report.Session}`");
+        sb.AppendLine();
+        if (!string.IsNullOrWhiteSpace(report.Scenario))
+        {
+            sb.AppendLine($"- **Scenario**: {report.Scenario}");
+        }
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"- **Observed Session Duration**: {report.DurationMs:F2} ms"));
+        sb.AppendLine($"- **Recorded Events**: {report.EventCount}");
+        sb.AppendLine($"- **Data Quality**: Dropped={report.Quality.DroppedEvents}, IncompleteSpans={report.Quality.IncompleteSpans}, OrphanSpans={report.Quality.OrphanSpans}, StaleSources={report.Quality.StaleSourcesDetected}");
+        sb.AppendLine();
+        sb.AppendLine($"> {report.MeasurementNote}");
+        sb.AppendLine();
+
+        sb.AppendLine("## Top Hotspots");
+        sb.AppendLine();
+        sb.AppendLine("| Symbol | Calls | Total Elapsed (ms) | Unexplained Elapsed (ms) | Parallel Overlap (ms) | Mean (ms) | P95 (ms) | Location | Available Probes |");
+        sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---|---|");
+        foreach (var h in report.Hotspots)
+        {
+            var probes = h.AvailableProbeTypes.Count > 0 ? string.Join(", ", h.AvailableProbeTypes) : "-";
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                $"| `{h.Symbol}` | {h.Calls} | {h.DurationMs:F2} | {h.UnexplainedElapsedMs:F2} | {h.ParallelOverlapMs:F2} | {h.MeanMs:F2} | {h.P95Ms:F2} | `{h.File}:{h.Line}` | {probes} |"));
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("## Execution Call Tree");
+        sb.AppendLine();
+        sb.AppendLine("```text");
+        foreach (var root in report.CallTree)
+        {
+            AppendTreeNode(sb, root, indent: 0);
+        }
+        sb.AppendLine("```");
+
+        return sb.ToString();
+    }
+
+    public static void AppendTreeNode(StringBuilder sb, CallTreeNode node, int indent)
+    {
+        var prefix = new string(' ', indent * 2);
+        var outcomeSuffix = node.Outcome == ProbeEventOutcome.Completed
+            ? string.Empty
+            : $" [{node.Outcome}{(node.ExceptionType is not null ? ": " + node.ExceptionType : string.Empty)}]";
+        var overlapSuffix = node.ParallelOverlapMs > 0.1
+            ? string.Create(CultureInfo.InvariantCulture, $" overlap={node.ParallelOverlapMs:F2}ms")
+            : string.Empty;
+
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+            $"{prefix}- {node.Symbol} total={node.DurationMs:F2}ms excl={node.ExclusiveElapsedMs:F2}ms{overlapSuffix}{outcomeSuffix} ({node.File}:{node.Line})"));
+        foreach (var child in node.Children)
+        {
+            AppendTreeNode(sb, child, indent + 1);
+        }
+    }
+}

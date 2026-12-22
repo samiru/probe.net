@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Probe.Runtime</RootNamespace>
+    <AssemblyName>Probe.Runtime</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Probe.Runtime.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,73 @@
+# Probe.NET Architectural Decisions
+
+## ADR-001: Target Framework Selection (`net10.0` for Toolkit, `net8.0` for `Probe.Runtime`)
+- **Context**: The machine has .NET SDK `11.0.101` and `9.0.321`, with runtimes and targeting packs for `net8.0`, `net9.0`, `net10.0`, and `net11.0`. The prompt specifies a supported .NET LTS SDK and targeting enterprise apps across modern .NET versions.
+- **Decision**:
+  - Toolkit libraries, CLI, and tests target `net10.0` (active .NET LTS).
+  - `Probe.Runtime` targets `net8.0` with **zero external NuGet dependencies**.
+- **Trade-offs**: Targeting `net8.0` for `Probe.Runtime` ensures the compiled `Probe.Runtime.dll` can be referenced directly by `.NET 8`, `9`, `10`, and `11` target projects without TFM downgrade errors or NuGet dependency conflicts.
+
+## ADR-002: Injecting `Probe.Runtime` via Direct `<Reference>` in Isolated Builds
+- **Context**: Target enterprise solutions frequently use Central Package Management (`Directory.Packages.props`), private NuGet feeds, or offline environments. Adding a `<PackageReference>` could fail restore or violate CPM rules.
+- **Decision**: Copy the pre-built `Probe.Runtime.dll` (and `.pdb`) into `<workspace>/_probe_runtime/` and inject a direct `<Reference Include="Probe.Runtime"><HintPath>...</HintPath></Reference>` into each instrumented `.csproj` inside the isolated workspace.
+- **Trade-offs**: Works cleanly with CPM, `NuGet.config`, offline builds, and multi-project solutions without requiring local NuGet feed packaging. Requires `Probe.Runtime` to remain zero-dependency.
+
+## ADR-003: Method Instrumentation Pattern (`struct ProbeScope` + `try/catch/finally` + `#line`)
+- **Context**: A bare `using var scope = ProbeScope.Enter(...)` cannot observe whether a method exited due to cancellation (`OperationCanceledException`) or an unhandled exception without intercepting exceptions.
+- **Decision**: Rewrite eligible method bodies to:
+  ```csharp
+  var __probe_0001 = global::Probe.Runtime.ProbeScope.Enter("p-0001");
+  try
+  {
+      // original body statements
+  }
+  catch (global::System.OperationCanceledException __probe_ex_0001)
+  {
+      __probe_0001.RecordCanceled(__probe_ex_0001);
+      throw;
+  }
+  catch (global::System.Exception __probe_ex_0001)
+  {
+      __probe_0001.RecordException(__probe_ex_0001);
+      throw;
+  }
+  finally
+  {
+      __probe_0001.Dispose();
+  }
+  ```
+- **Alternatives Considered**:
+  1. `using var` only: simpler syntax, but cannot capture exception or cancellation outcome.
+  2. Wrapping method body in an `async` lambda: introduces extra heap allocations, closures, and async state machines—violating design principles.
+- **Trade-offs**: Zero heap allocations for `ProbeScope` (it is a `struct`), bare `throw;` preserves original stack traces, no extra async state machines, preserves `using var` scoping inside the `try` block, and works identically for sync and `async` methods.
+
+## ADR-004: Non-Async `Task`/`ValueTask`-Returning Pass-Through Methods
+- **Context**: A method like `public Task<Order> GetAsync(int id) => _repo.GetAsync(id);` without the `async` keyword returns a `Task` synchronously before the async operation completes. Wrapping only its synchronous return with `try/finally` would measure microseconds instead of the actual operation duration.
+- **Decision**:
+  - In Phase 1, non-async methods returning `Task` / `Task<T>` use a lightweight continuation hook (`ProbeScope.TrackTask(scope, task)`) only when safe, OR if the method has complex multiple returns / returns `ValueTask`/`ValueTask<T>` without `async`, it is explicitly detected via `SemanticModel` and skipped with a clear diagnostic (`NonAsyncTaskPassThrough` / `NonAsyncValueTaskPassThrough`) rather than producing misleading durations or double-consuming a `ValueTask`.
+  - Actually, for maximum safety and zero risk of altering `Task` return semantics in Phase 1: any non-async method returning `ValueTask`/`ValueTask<T>` is explicitly skipped (`NonAsyncValueTaskPassThrough`); non-async methods returning `Task`/`Task<T>` are explicitly skipped (`NonAsyncTaskPassThrough`) in Phase 1 unless rewritten in Phase 3 with explicit await/continuation instrumentation. This strictly upholds "Prefer skipping an unsafe transformation over producing incorrect measurements or changing program behavior."
+- **Trade-offs**: Slightly narrower automatic coverage on thin pass-through wrappers in Phase 1, in exchange for 100% honest elapsed measurements and zero `ValueTask` misuse.
+
+## ADR-005: Exclusive Elapsed Time via Child Interval Union
+- **Context**: Under `Task.WhenAll`, the sum of child durations frequently exceeds the parent's wall-clock duration. Naive `parent - sum(children)` produces negative numbers.
+- **Decision**: Clamp every direct child span `[start, end]` to the parent interval `[pStart, pEnd]`, merge overlapping intervals, sum the merged union duration (`childrenUnion`), and compute `exclusiveElapsed = parentDuration - childrenUnion`. Also report `parallelOverlap = sum(clampedChildren) - childrenUnion`.
+- **Trade-offs**: Strictly non-negative, accurately quantifies unexplained wall-clock time under concurrency, and avoids mislabeling wall-clock remainder as CPU time.
+
+## ADR-006: Isolated Workspace Location Outside Original Git Repository
+- **Context**: Putting generated workspaces inside the target repo risks polluting `git status` or inheriting unintended parent MSBuild props unless carefully excluded.
+- **Decision**: Default isolated workspaces to `<TempOrLocalAppData>/probe-net/workspaces/<sessionId>` (overridable via `--workspace`). Copy the target solution root (excluding `.git`, `bin`, `obj`, `.vs`) and any ancestor `Directory.Build.props`, `Directory.Build.targets`, `Directory.Packages.props`, `global.json`, and `NuGet.Config` so MSBuild evaluation matches the original repo while leaving the original working tree 100% untouched.
+
+## ADR-007: Zero-Dependency Deterministic CLI Parser vs External Beta Packages
+- **Context**: `System.CommandLine` is not present in the local offline NuGet cache and historically underwent breaking API churn across beta/RC releases; the prompt allows `System.CommandLine or an equivalent maintained CLI library`.
+- **Decision**: Implemented a clean, strongly-typed zero-dependency command router (`CommandLineParser` + `ProbeCliApp`) isolated in `Probe.Cli` while keeping all domain/application services in their respective libraries.
+- **Trade-offs**: Deterministic `--json` / `--` pass-through handling, zero external CLI package risk, and trivial to wrap with `System.CommandLine` or an MCP server later.
+
+## ADR-008: `MSBuildWorkspace` Named-Pipe Fallback in Restricted Sandboxes
+- **Context**: During Phase 0 feasibility testing, `Microsoft.CodeAnalysis.Workspaces.MSBuild` `5.0.0` launches an out-of-process `BuildHost` and connects over a Windows Named Pipe (`NamedPipeClientStream`). In locked-down sandboxes where named pipes are blocked, `OpenProjectAsync` throws `UnauthorizedAccessException`.
+- **Decision**: Keep `MSBuildWorkspace` as the primary loader (for full MSBuild evaluation, NuGet refs, and source generators on normal developer machines). Catch `UnauthorizedAccessException` specifically and fall back to a Roslyn `AdhocWorkspace` loader (`MsBuildWorkspaceLoader.OpenWithAdhocFallback`) that parses `.sln`/`.slnx`/`.csproj`, project references, framework + ASP.NET Core targeting packs, implicit global usings, and source files, logging a diagnostic notice.
+- **Trade-offs**: Enables deterministic static analysis and rewriting both on standard developer machines and inside strict sandboxed CI/agent environments.
+
+## ADR-009: Sanitize `MSBuildLocator` Environment Variables for Child `dotnet build` Processes
+- **Context**: When `MSBuildLocator` registers an SDK inside the host process (e.g. during `probe inspect`/`instrument` or combined integration tests), it sets `MSBUILD_EXE_PATH`, `MSBuildSDKsPath`, `MSBuildExtensionsPath`, and related variables in the host environment. Child `dotnet build` processes inherit these variables and can load the wrong SDK version (`NETSDK1045`).
+- **Decision**: Explicitly strip all `MSBuildLocator`-injected environment variables from `ProcessStartInfo.Environment` before spawning `dotnet build` in `IsolatedWorkspaceBuilder`, and stop ancestor `Directory.Build.*`/`global.json` discovery at the `.git` repository root.
+- **Trade-offs**: Guarantees isolated builds use the target solution's own SDK resolution rules cleanly.

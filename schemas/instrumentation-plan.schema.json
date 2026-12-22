@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://probe-net.local/schemas/instrumentation-plan.v1.schema.json",
+  "title": "Probe.NET Instrumentation Plan",
+  "description": "Declarative plan specifying C# targets and probe types for selective Roslyn instrumentation.",
+  "type": "object",
+  "required": ["version", "session", "solution", "targets"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Schema version of the instrumentation plan."
+    },
+    "session": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "description": "Logical investigation session name."
+    },
+    "solution": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to the target .sln, .slnx, or .csproj file (relative to plan file or absolute)."
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/targetSelector"
+      }
+    },
+    "exclude": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Glob patterns matching project names, file paths, or type names to exclude."
+    },
+    "options": {
+      "$ref": "#/$defs/planOptions"
+    }
+  },
+  "$defs": {
+    "targetSelector": {
+      "type": "object",
+      "required": ["probes"],
+      "additionalProperties": false,
+      "properties": {
+        "project": { "type": "string" },
+        "assembly": { "type": "string" },
+        "namespace": { "type": "string" },
+        "type": { "type": "string" },
+        "method": { "type": "string" },
+        "signature": { "type": "string" },
+        "file": { "type": "string" },
+        "lines": {
+          "type": "object",
+          "required": ["start", "end"],
+          "additionalProperties": false,
+          "properties": {
+            "start": { "type": "integer", "minimum": 1 },
+            "end": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "nodeKind": { "type": "string" },
+        "probeId": { "type": "string" },
+        "probes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "method",
+              "await",
+              "invocation",
+              "block",
+              "statement",
+              "loop",
+              "branch",
+              "counter",
+              "value"
+            ]
+          }
+        }
+      }
+    },
+    "planOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "captureArguments": { "type": "boolean", "default": false },
+        "captureReturnValues": { "type": "boolean", "default": false },
+        "captureExceptions": { "type": "boolean", "default": true },
+        "captureExceptionMessages": { "type": "boolean", "default": false },
+        "captureAllocations": { "type": "boolean", "default": false },
+        "captureThreadId": { "type": "boolean", "default": true },
+        "captureTimestamp": { "type": "boolean", "default": true },
+        "bufferCapacity": { "type": "integer", "minimum": 64, "default": 65536 },
+        "sampleRate": { "type": "number", "minimum": 0, "maximum": 1, "default": 1.0 }
+      }
+    }
+  }
+}

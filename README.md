@@ -1,0 +1,212 @@
+# Probe.NET
+
+**Agent-driven .NET runtime instrumentation toolkit** for selective C# source instrumentation, isolated builds, structured telemetry collection, and iterative performance investigation — without modifying your original source code.
+
+Designed primarily for AI coding agents (such as GitHub Copilot CLI) and directly usable by .NET developers.
+
+---
+
+## Why Probe.NET?
+
+Investigating performance bottlenecks in async .NET applications (ASP.NET Core, Blazor, REST APIs, layered services) usually forces a trade-off between noisy all-or-nothing profilers and manual stopwatch edits that pollute Git history.
+
+Probe.NET bridges that gap with a deterministic, LLM-free CLI and Roslyn pipeline:
+
+- **Zero source mutation** — Original Git working trees and uncommitted developer changes remain untouched. All instrumentation lives in disposable isolated build workspaces.
+- **Semantic Roslyn rewriting** — Uses `CSharpSyntaxRewriter` + `SemanticModel` (never regexes or naive text replacement), preserves `#line` source mappings and `#if/#else/#endif` directives, and explicitly skips and reports unsupported constructs instead of rewriting them unsafely.
+- **Async- & concurrency-aware** — Correlates nested `async`/`await` and parallel `Task.WhenAll` branches via `AsyncLocal`, and computes exclusive/unexplained elapsed time using the **union of child execution intervals** (never naive subtraction).
+- **Progressive disclosure for AI agents** — Outputs compact, structured JSON summaries (`--json` on stdout, diagnostics on stderr) highlighting hotspots, `unexplainedElapsedMs`, `parallelOverlapMs`, data quality counters, and `availableProbeTypes` for the next investigation step.
+- **Privacy by default** — Captures no argument values, return values, HTTP bodies, headers, cookies, SQL parameters, connection strings, or exception messages by default. All telemetry stays local.
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+    Src["Target .NET Solution (read-only)"] --> Inspect["probe inspect / plan preview"]
+    Plan["Declarative plan.json"] --> Instrument["probe instrument (Roslyn Rewriter)"]
+    Src --> Instrument
+    Instrument --> Build["probe build (Isolated Workspace + Probe.Runtime)"]
+    Build --> Run["probe run (Bounded Channel -> JSONL)"]
+    Run --> Analyze["probe analyze / tree / hotspots / query"]
+    Analyze --> Refine["Refine plan.json & iterate"]
+```
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- .NET SDK supporting `net10.0` (verified on .NET SDK `11.0.101`, with `net8.0`–`net10.0` runtimes)
+- Windows / PowerShell (architecture is cross-platform where practical)
+
+### Build & Test
+
+```powershell
+dotnet restore Probe.sln
+dotnet build Probe.sln
+dotnet test Probe.sln
+```
+
+### Run on the Included Sample App
+
+`samples/Probe.Sample.Api` contains intentional performance bottlenecks (sequential independent `await` calls, parallel `Task.WhenAll` with unexplained parent work, repeated cache-miss service calls, repeated LINQ enumeration, exceptions, and cancellation).
+
+```powershell
+# 1. Inspect the sample project
+dotnet run --project src/Probe.Cli -- inspect samples/Probe.Sample.Api/Probe.Sample.Api.csproj --json
+
+# 2. Validate and preview the instrumentation plan
+dotnet run --project src/Probe.Cli -- plan validate samples/Probe.Sample.Api/sample-plan.json
+dotnet run --project src/Probe.Cli -- plan preview samples/Probe.Sample.Api/sample-plan.json
+
+# 3. Create an isolated instrumented build workspace (original source remains unchanged)
+dotnet run --project src/Probe.Cli -- instrument samples/Probe.Sample.Api/sample-plan.json
+dotnet run --project src/Probe.Cli -- build
+
+# 4. Execute the scenario and collect JSONL telemetry
+dotnet run --project src/Probe.Cli -- run --scenario "Load customer dashboard" -- --run-scenario
+
+# 5. Inspect the call tree, hotspots, or filtered queries
+dotnet run --project src/Probe.Cli -- tree --session latest --depth 6
+dotnet run --project src/Probe.Cli -- analyze --session latest --top 10 --json
+dotnet run --project src/Probe.Cli -- query --session latest --method "*Discount*" --json
+dotnet run --project src/Probe.Cli -- export --session latest --format markdown
+
+# 6. Dispose generated workspaces and recorded sessions
+dotnet run --project src/Probe.Cli -- clean --all
+```
+
+### Example Output (`probe tree`)
+
+```text
+- OrderDashboardService.LoadDashboardAsync total=460.17ms excl=8.65ms (Services/OrderDashboardService.cs:14)
+  - CatalogClient.FetchCustomerProfileAsync total=59.71ms excl=59.71ms (Services/CatalogClient.cs:19)
+  - CatalogClient.FetchRecentOrdersAsync total=76.38ms excl=76.38ms (Services/CatalogClient.cs:25)
+  - CatalogClient.FetchRecommendationsAsync total=64.69ms excl=64.69ms (Services/CatalogClient.cs:36)
+  - PricingService.GetCustomerDiscountAsync total=35.39ms excl=35.39ms (Services/PricingService.cs:8)
+  - PricingService.GetCustomerDiscountAsync total=28.54ms excl=28.54ms (Services/PricingService.cs:8)
+  - PricingService.GetCustomerDiscountAsync total=34.19ms excl=34.19ms (Services/PricingService.cs:8)
+  - PricingService.GetCustomerDiscountAsync total=33.30ms excl=33.30ms (Services/PricingService.cs:8)
+  - OrderDashboardService.LoadEnrichedMetricsParallelAsync total=99.25ms excl=43.66ms overlap=54.94ms (Services/OrderDashboardService.cs:73)
+    - CatalogClient.FetchMetricBranchAAsync total=55.60ms excl=55.60ms (Services/CatalogClient.cs:42)
+    - CatalogClient.FetchMetricBranchBAsync total=54.94ms excl=54.94ms (Services/CatalogClient.cs:48)
+  - PricingService.ComputeOrderAnalytics total=9.07ms excl=9.07ms (Services/PricingService.cs:23)
+  - OrderDashboardService.FetchFailingAuditAsync total=9.29ms excl=9.29ms [Faulted: System.InvalidOperationException] (Services/OrderDashboardService.cs:85)
+  - OrderDashboardService.RunCancelableCheckAsync total=1.70ms excl=1.70ms [Canceled: System.Threading.Tasks.TaskCanceledException] (Services/OrderDashboardService.cs:91)
+```
+
+Notice how `LoadEnrichedMetricsParallelAsync` accurately separates `overlap=54.94ms` across the two concurrent `Task.WhenAll` branches from `excl=43.66ms` of unexplained elapsed time inside the parent method.
+
+---
+
+## Declarative Instrumentation Plan
+
+Plans follow [schemas/instrumentation-plan.schema.json](schemas/instrumentation-plan.schema.json):
+
+```json
+{
+  "version": 1,
+  "session": "investigate-sample-dashboard",
+  "solution": "Probe.Sample.Api.csproj",
+  "targets": [
+    {
+      "project": "Probe.Sample.Api",
+      "namespace": "Probe.Sample.Api.Services",
+      "probes": ["method"]
+    }
+  ],
+  "exclude": ["*.Tests", "*.Designer.cs"],
+  "options": {
+    "captureArguments": false,
+    "captureReturnValues": false,
+    "captureExceptions": true,
+    "captureThreadId": true,
+    "captureTimestamp": true
+  }
+}
+```
+
+---
+
+## CLI Commands
+
+| Command | Description |
+|---|---|
+| `probe inspect <sln\|csproj> [--json]` | Inspect solution/project structure and instrumentable methods |
+| `probe symbols --project <path\|name> [--solution <path>] [--json]` | List methods, signatures, locations, and eligibility |
+| `probe plan validate <plan.json> [--json]` | Validate plan schema, selectors, and options |
+| `probe plan preview <plan.json> [--json]` | Preview matched probes and skipped constructs without writing files |
+| `probe instrument <plan.json> [--workspace <dir>] [--json]` | Rewrite selected targets into an isolated workspace |
+| `probe build [--workspace <dir>] [--session <id>] [--json]` | Compile isolated workspace with portable PDBs and staleness checks |
+| `probe run [--workspace <dir>] [--scenario <label>] [--json] -- <args>` | Launch instrumented binary and record JSONL telemetry |
+| `probe sessions list [--json]` | List recorded investigation sessions |
+| `probe analyze [--session <id\|latest>] [--top <n>] [--json]` | Compact agent-oriented hotspot & quality summary |
+| `probe tree [--session <id\|latest>] [--depth <n>] [--json]` | Bounded execution call tree with exclusive time and overlap |
+| `probe hotspots [--session <id\|latest>] [--top <n>] [--json]` | Ranked hotspot table |
+| `probe query [--session <id\|latest>] [--method <pat>] [--json]` | Filtered symbol and invocation query |
+| `probe export [--session <id\|latest>] [--format markdown\|json]` | Export full session report |
+| `probe clean [--workspace <dir>] [--sessions] [--all] [--json]` | Remove disposable workspaces and/or sessions |
+
+Exit codes: `0` success, `1` runtime error, `2` usage/validation error, `3` compilation/build error.
+
+---
+
+## Solution Structure
+
+```text
+src/
+  Probe.Core/        Plan schema & validator, glob matching, manifest, checksums, telemetry DTOs
+  Probe.Runtime/     Zero-dependency injected runtime (net8.0): ProbeScope, AsyncLocal, JSONL channel writer
+  Probe.Roslyn/      MSBuildWorkspace loader, eligibility analyzer, MethodProbeRewriter, verification
+  Probe.Build/       Isolated workspace cloning, Probe.Runtime injection, dotnet build runner
+  Probe.Collector/   Session store, JSONL reader, instrumented process launcher
+  Probe.Analysis/    Call tree builder, interval-union exclusive time, percentiles, hotspots, exporters
+  Probe.Cli/         Deterministic `probe` CLI
+
+tests/
+  Probe.Core.Tests/
+  Probe.Roslyn.Tests/
+  Probe.Runtime.Tests/
+  Probe.IntegrationTests/
+
+samples/
+  Probe.Sample.Api/
+
+schemas/
+  instrumentation-plan.schema.json
+
+docs/
+  architecture.md
+  instrumentation.md
+  cli.md
+  agent-workflow.md
+  limitations.md
+```
+
+---
+
+## Project Status & Roadmap
+
+- **Phase 0 — Technical Feasibility**: Complete
+- **Phase 1 — Working Vertical Slice**: Complete (26/26 automated unit & end-to-end integration tests passing)
+- **Phase 2 — Dynamic Probe Control & Local Collector** *(Next)*: User-scoped named pipe IPC, multi-process sessions, live `probe collect` and `probe probes enable/disable` controls, `probe compare`
+- **Phase 3 — Fine-Grained Instrumentation**: `await`, `invocation`, `block`, `statement`, `loop`, `branch`, `counter`, and safe opt-in `value` probes
+- **Phase 4 — Enterprise Application Support**: Multi-project solutions, ASP.NET Core & Blazor code-behind, distributed tracing (`Activity` / W3C / OpenTelemetry), Visual Studio F5 debugging workflow
+- **Phase 5 — Advanced Diagnostics**: EventPipe correlation, Razor-generated C# research, Hot Reload study, MCP server, Playwright integration, overhead benchmarks
+
+---
+
+## Documentation
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — High-level system architecture and component contracts
+- [ROADMAP.md](ROADMAP.md) — Phased implementation plan
+- [TASKS.md](TASKS.md) — Granular task checklist with acceptance criteria
+- [DECISIONS.md](DECISIONS.md) — Architecture Decision Records (ADRs)
+- [PROJECT_STATE.md](PROJECT_STATE.md) — Current implementation status for fast onboarding/resumption
+- [docs/cli.md](docs/cli.md) — CLI reference and environment variables
+- [docs/instrumentation.md](docs/instrumentation.md) — Roslyn rewriting rules and skipped constructs
+- [docs/agent-workflow.md](docs/agent-workflow.md) — Iterative AI agent investigation walkthrough
+- [docs/limitations.md](docs/limitations.md) — Current scope boundaries and measurement semantics

@@ -1,0 +1,115 @@
+using Probe.Core.Telemetry;
+
+namespace Probe.Analysis;
+
+public sealed class AnalysisReport
+{
+    public string Session { get; set; } = string.Empty;
+    public string? Scenario { get; set; }
+    public double DurationMs { get; set; }
+    public int EventCount { get; set; }
+    public List<HotspotEntry> Hotspots { get; set; } = [];
+    public List<SymbolStats> Symbols { get; set; } = [];
+    public List<CallTreeNode> CallTree { get; set; } = [];
+    public SessionQuality Quality { get; set; } = new();
+    public string MeasurementNote { get; set; } =
+        "Durations represent observed wall-clock elapsed time. Exclusive/unexplained elapsed time is calculated via union of direct child intervals and is not CPU time.";
+}
+
+public sealed class HotspotEntry
+{
+    public string ProbeId { get; set; } = string.Empty;
+    public string Symbol { get; set; } = string.Empty;
+    public string Signature { get; set; } = string.Empty;
+    public double DurationMs { get; set; }
+    public int Calls { get; set; }
+    public string File { get; set; } = string.Empty;
+    public int Line { get; set; }
+    public double UnexplainedElapsedMs { get; set; }
+    public double ParallelOverlapMs { get; set; }
+    public double MeanMs { get; set; }
+    public double P95Ms { get; set; }
+    public double MaxMs { get; set; }
+    public int Exceptions { get; set; }
+    public int Cancellations { get; set; }
+    public List<string> AvailableProbeTypes { get; set; } = [];
+}
+
+public sealed class SymbolStats
+{
+    public string ProbeId { get; set; } = string.Empty;
+    public string Symbol { get; set; } = string.Empty;
+    public string Signature { get; set; } = string.Empty;
+    public string Namespace { get; set; } = string.Empty;
+    public string Type { get; set; } = string.Empty;
+    public string Method { get; set; } = string.Empty;
+    public string File { get; set; } = string.Empty;
+    public int Line { get; set; }
+    public bool IsAsync { get; set; }
+    public int Calls { get; set; }
+    public double TotalElapsedMs { get; set; }
+    public double MinMs { get; set; }
+    public double MaxMs { get; set; }
+    public double MeanMs { get; set; }
+    public double MedianMs { get; set; }
+    public double P90Ms { get; set; }
+    public double P95Ms { get; set; }
+    public double P99Ms { get; set; }
+    public double TotalExclusiveMs { get; set; }
+    public double TotalParallelOverlapMs { get; set; }
+    public int ExceptionCount { get; set; }
+    public int CancellationCount { get; set; }
+    public List<string> AvailableProbeTypes { get; set; } = [];
+}
+
+public sealed class CallTreeNode
+{
+    public long InvocationId { get; set; }
+    public int ProcessId { get; set; }
+    public string ProbeId { get; set; } = string.Empty;
+    public string Symbol { get; set; } = string.Empty;
+    public string Signature { get; set; } = string.Empty;
+    public string File { get; set; } = string.Empty;
+    public int Line { get; set; }
+    public double StartOffsetMs { get; set; }
+    public double DurationMs { get; set; }
+    public double ExclusiveElapsedMs { get; set; }
+    public double ParallelOverlapMs { get; set; }
+    public ProbeEventOutcome Outcome { get; set; }
+    public string? ExceptionType { get; set; }
+    public int ThreadId { get; set; }
+    public List<CallTreeNode> Children { get; set; } = [];
+}
+
+public sealed class QueryFilter
+{
+    public string? MethodPattern { get; set; }
+    public string? TypePattern { get; set; }
+    public string? NamespacePattern { get; set; }
+    public string? ProbeId { get; set; }
+    public ProbeEventOutcome? Outcome { get; set; }
+    public double? MinDurationMs { get; set; }
+}
+
+public sealed class QueryResult
+{
+    public string Session { get; set; } = string.Empty;
+    public int MatchedEventCount { get; set; }
+    public List<SymbolStats> MatchedSymbols { get; set; } = [];
+    public List<QueriedInvocation> Invocations { get; set; } = [];
+}
+
+public sealed class QueriedInvocation
+{
+    public long InvocationId { get; set; }
+    public long? ParentInvocationId { get; set; }
+    public string ProbeId { get; set; } = string.Empty;
+    public string Symbol { get; set; } = string.Empty;
+    public string File { get; set; } = string.Empty;
+    public int Line { get; set; }
+    public double DurationMs { get; set; }
+    public double ExclusiveElapsedMs { get; set; }
+    public ProbeEventOutcome Outcome { get; set; }
+    public string? ExceptionType { get; set; }
+    public int ThreadId { get; set; }
+}
