@@ -36,24 +36,26 @@ probe run [--workspace <dir>] [--project <name>] [--scenario "<label>"] [--pipe 
 
 ## Live Collector & Dynamic Runtime Probe Control (Phase 2)
 
+> **Workspace pipe auto-resolution & mismatch validation:** Whenever `--workspace <dir>` is passed without `--pipe`, `probe collect`, `probe probes`, and `probe run --attach` inspect the workspace's isolated `Properties/launchSettings.json` (`PROBE_COLLECTOR_PIPE`) and `workspace-state.json` to automatically select the matching pipe prefix. If `--pipe` disagrees with the workspace's launch profile (or multiple launch profiles conflict), Probe.NET emits a prominent `WARN:` on `stderr` and populates `status.pipeMismatch`, `status.workspaceConfiguredRuntimePipe`, and `warnings` in JSON output. `probe collect status` always reports the exact `pipePrefix`, `controlPipe`, `runtimePipe`, `pipeSource`, `activeSessionId`, and `workspacePath` (including when offline).
+
 ```powershell
 # Start or control the local user-scoped named-pipe collector
-probe collect serve [--pipe <prefix>] [--manifest <path>] [--workspace <dir>] [--session <name>]
+probe collect serve [--workspace <dir>] [--pipe <prefix>] [--manifest <path>] [--session <name>]
 probe collect start [--session <name>] [--scenario "<label>"] [--workspace <dir>] [--manifest <path>] [--pipe <prefix>] --json
-probe collect status [--pipe <prefix>] --json
-probe collect processes [--pipe <prefix>] --json
-probe collect pause [--pipe <prefix>] --json
-probe collect resume [--pipe <prefix>] --json
-probe collect clear [--pipe <prefix>] --json
-probe collect mark --name "Open event history" [--phase point|start|end] [--details "<text>"] [--pipe <prefix>] --json
-probe collect stop [--pipe <prefix>] [--shutdown] --json
+probe collect status [--workspace <dir>] [--pipe <prefix>] --json
+probe collect processes [--workspace <dir>] [--pipe <prefix>] --json
+probe collect pause [--workspace <dir>] [--pipe <prefix>] --json
+probe collect resume [--workspace <dir>] [--pipe <prefix>] --json
+probe collect clear [--workspace <dir>] [--pipe <prefix>] --json
+probe collect mark --name "Open event history" [--phase point|start|end] [--details "<text>"] [--workspace <dir>] [--pipe <prefix>] --json
+probe collect stop [--workspace <dir>] [--pipe <prefix>] [--shutdown] --json
 
 # Dynamically inspect and toggle compiled-in probes without restarting the app
-probe probes list [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--pipe <prefix>] --json
-probe probes enable --id p-0001 [--pipe <prefix>] --json
-probe probes disable --method "*GetDiscount*" [--pipe <prefix>] --json
-probe probes enable --namespace "MyApp.Services.*" [--pipe <prefix>] --json
-probe probes reset [--pipe <prefix>] --json
+probe probes list [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--workspace <dir>] [--pipe <prefix>] --json
+probe probes enable --id p-0001 [--workspace <dir>] [--pipe <prefix>] --json
+probe probes disable --method "*GetDiscount*" [--workspace <dir>] [--pipe <prefix>] --json
+probe probes enable --namespace "MyApp.Services.*" [--workspace <dir>] [--pipe <prefix>] --json
+probe probes reset [--workspace <dir>] [--pipe <prefix>] --json
 ```
 
 ## Session Analysis, Timeline, Comparison & Cleanup

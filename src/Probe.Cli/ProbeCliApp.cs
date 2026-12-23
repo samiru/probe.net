@@ -389,10 +389,24 @@ public sealed class ProbeCliApp
         var store = new SessionStore(ProbePaths.GetSessionsRoot());
         var runner = new InstrumentedProcessRunner(store);
 
-        var pipePrefix = parsed.GetOption("--pipe");
+        var explicitPipe = parsed.GetOption("--pipe");
+        string? pipePrefix = explicitPipe;
         if (string.IsNullOrWhiteSpace(pipePrefix) && parsed.HasFlag("--attach"))
         {
-            pipePrefix = ProbePipeNaming.GetDefaultPipePrefix();
+            var resolved = WorkspacePipeInspector.Resolve(null, state.WorkspacePath);
+            pipePrefix = resolved.PipePrefix;
+            foreach (var warning in resolved.Warnings)
+            {
+                _stderr.WriteLine($"WARN: {warning}");
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(explicitPipe))
+        {
+            var resolved = WorkspacePipeInspector.Resolve(explicitPipe, state.WorkspacePath);
+            foreach (var warning in resolved.Warnings)
+            {
+                _stderr.WriteLine($"WARN: {warning}");
+            }
         }
 
         var result = await runner.RunAsync(
@@ -441,7 +455,9 @@ public sealed class ProbeCliApp
         }
 
         var sub = parsed.Positionals[1].ToLowerInvariant();
-        var pipePrefix = parsed.GetOption("--pipe") ?? ProbePipeNaming.GetDefaultPipePrefix();
+        var workspaceOpt = parsed.GetOption("--workspace");
+        var resolution = WorkspacePipeInspector.Resolve(parsed.GetOption("--pipe"), workspaceOpt);
+        var pipePrefix = resolution.PipePrefix;
 
         if (sub == "serve")
         {
@@ -452,13 +468,18 @@ public sealed class ProbeCliApp
             {
                 server.LoadManifest(manifestOpt);
             }
-            else if (parsed.GetOption("--workspace") is { } ws && File.Exists(Path.Combine(ws, "probe-manifest.json")))
+            else if (resolution.WorkspacePath is { } ws && File.Exists(Path.Combine(ws, "probe-manifest.json")))
             {
                 server.LoadManifest(Path.Combine(ws, "probe-manifest.json"));
             }
 
             server.Start();
-            _stderr.WriteLine($"Probe collector listening on control='{server.ControlPipeName}', runtime='{server.RuntimePipeName}'.");
+            _stderr.WriteLine(
+                $"Probe collector listening on pipe '{server.PipePrefix}' (control='{server.ControlPipeName}', runtime='{server.RuntimePipeName}', source='{resolution.PipeSource}').");
+            foreach (var warning in resolution.Warnings)
+            {
+                _stderr.WriteLine($"WARN: {warning}");
+            }
 
             if (!string.IsNullOrWhiteSpace(parsed.GetOption("--session")))
             {
@@ -467,7 +488,7 @@ public sealed class ProbeCliApp
                     Command = "start",
                     SessionName = parsed.GetOption("--session"),
                     Scenario = parsed.GetOption("--scenario"),
-                    WorkspacePath = parsed.GetOption("--workspace"),
+                    WorkspacePath = resolution.WorkspacePath ?? workspaceOpt,
                     ManifestPath = manifestOpt
                 }, ct);
             }
@@ -506,19 +527,21 @@ public sealed class ProbeCliApp
 
                 if (!ready)
                 {
-                    _stderr.WriteLine($"Timed out waiting for collector server on pipe prefix '{pipePrefix}'.");
-                    return ExitCodes.RuntimeError;
+                    var timeoutResp = BuildOfflineResponse(
+                        resolution,
+                        $"Timed out waiting for collector server on pipe prefix '{pipePrefix}' (control='{resolution.ControlPipe}', runtime='{resolution.RuntimePipe}', source='{resolution.PipeSource}').");
+                    return OutputCollectorResponse(timeoutResp, jsonMode);
                 }
             }
 
-            var startResp = await client.SendAsync(new CollectorControlRequest
+            var startResp = await SendCollectorRequestAsync(client, new CollectorControlRequest
             {
                 Command = "start",
                 SessionName = parsed.GetOption("--session") ?? "live",
                 Scenario = parsed.GetOption("--scenario"),
-                WorkspacePath = parsed.GetOption("--workspace"),
+                WorkspacePath = resolution.WorkspacePath ?? workspaceOpt,
                 ManifestPath = parsed.GetOption("--manifest")
-            }, ct: ct);
+            }, resolution, ct);
 
             return OutputCollectorResponse(startResp, jsonMode);
         }
@@ -528,17 +551,17 @@ public sealed class ProbeCliApp
             var markerName = parsed.GetOption("--name") ?? (parsed.Positionals.Count >= 3 ? parsed.Positionals[2] : null);
             if (string.IsNullOrWhiteSpace(markerName))
             {
-                _stderr.WriteLine("Usage: probe collect mark --name <scenario-name> [--phase point|start|end] [--details <text>] [--pipe <prefix>] [--json]");
+                _stderr.WriteLine("Usage: probe collect mark --name <scenario-name> [--phase point|start|end] [--details <text>] [--workspace <dir>] [--pipe <prefix>] [--json]");
                 return ExitCodes.UsageOrValidationError;
             }
 
-            var markResp = await client.SendAsync(new CollectorControlRequest
+            var markResp = await SendCollectorRequestAsync(client, new CollectorControlRequest
             {
                 Command = "mark",
                 MarkerName = markerName,
                 MarkerPhase = parsed.GetOption("--phase") ?? "point",
                 MarkerDetails = parsed.GetOption("--details")
-            }, ct: ct);
+            }, resolution, ct);
 
             return OutputCollectorResponse(markResp, jsonMode);
         }
@@ -561,7 +584,7 @@ public sealed class ProbeCliApp
             return ExitCodes.UsageOrValidationError;
         }
 
-        var resp = await client.SendAsync(request, ct: ct);
+        var resp = await SendCollectorRequestAsync(client, request, resolution, ct);
         return OutputCollectorResponse(resp, jsonMode);
     }
 
@@ -569,13 +592,13 @@ public sealed class ProbeCliApp
     {
         if (parsed.Positionals.Count < 2)
         {
-            _stderr.WriteLine("Usage: probe probes <list|enable|disable|reset> [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--pipe <prefix>] [--json]");
+            _stderr.WriteLine("Usage: probe probes <list|enable|disable|reset> [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--workspace <dir>] [--pipe <prefix>] [--json]");
             return ExitCodes.UsageOrValidationError;
         }
 
         var sub = parsed.Positionals[1].ToLowerInvariant();
-        var pipePrefix = parsed.GetOption("--pipe") ?? ProbePipeNaming.GetDefaultPipePrefix();
-        var client = new ProbeCollectorClient(pipePrefix);
+        var resolution = WorkspacePipeInspector.Resolve(parsed.GetOption("--pipe"), parsed.GetOption("--workspace"));
+        var client = new ProbeCollectorClient(resolution.PipePrefix);
 
         var command = sub switch
         {
@@ -602,12 +625,133 @@ public sealed class ProbeCliApp
             ProjectPattern = parsed.GetOption("--project")
         };
 
-        var resp = await client.SendAsync(req, ct: ct);
+        var resp = await SendCollectorRequestAsync(client, req, resolution, ct);
         return OutputCollectorResponse(resp, jsonMode);
+    }
+
+    private static async Task<CollectorControlResponse> SendCollectorRequestAsync(
+        ProbeCollectorClient client,
+        CollectorControlRequest request,
+        CollectorPipeResolution resolution,
+        CancellationToken ct)
+    {
+        try
+        {
+            var resp = await client.SendAsync(request, ct: ct);
+            EnrichCollectorResponse(resp, request.Command, resolution);
+            return resp;
+        }
+        catch (Exception ex) when (ex is TimeoutException or IOException)
+        {
+            var msg =
+                $"No collector is listening on pipe prefix '{resolution.PipePrefix}' " +
+                $"(control='{resolution.ControlPipe}', runtime='{resolution.RuntimePipe}', source='{resolution.PipeSource}'). " +
+                "Start a collector with 'probe collect start ...' or specify '--workspace <dir>' / '--pipe <prefix>'.";
+            return BuildOfflineResponse(resolution, msg);
+        }
+    }
+
+    private static CollectorControlResponse BuildOfflineResponse(CollectorPipeResolution resolution, string message)
+    {
+        return new CollectorControlResponse
+        {
+            Ok = false,
+            Message = message,
+            Status = new CollectorStatus
+            {
+                PipePrefix = resolution.PipePrefix,
+                ControlPipe = resolution.ControlPipe,
+                RuntimePipe = resolution.RuntimePipe,
+                PipeSource = resolution.PipeSource,
+                State = "offline",
+                WorkspacePath = resolution.WorkspacePath,
+                WorkspaceConfiguredPipePrefix = resolution.WorkspaceConfiguredPipePrefix,
+                WorkspaceConfiguredRuntimePipe = resolution.WorkspaceConfiguredRuntimePipe,
+                PipeMismatch = resolution.PipeMismatch
+            },
+            Warnings = new List<string>(resolution.Warnings)
+        };
+    }
+
+    private static void EnrichCollectorResponse(
+        CollectorControlResponse resp,
+        string command,
+        CollectorPipeResolution resolution)
+    {
+        resp.Warnings ??= [];
+        var warningsToAdd = new List<string>(resolution.Warnings);
+        var configuredPrefix = resolution.WorkspaceConfiguredPipePrefix;
+        var configuredRuntimePipe = resolution.WorkspaceConfiguredRuntimePipe;
+        var pipeMismatch = resolution.PipeMismatch;
+
+        if (resp.Status is not null)
+        {
+            resp.Status.PipeSource = resolution.PipeSource;
+
+            // If --workspace wasn't passed on this command, still validate the collector's active session workspace!
+            if (string.IsNullOrWhiteSpace(resolution.WorkspacePath) &&
+                !string.IsNullOrWhiteSpace(resp.Status.WorkspacePath) &&
+                Directory.Exists(resp.Status.WorkspacePath))
+            {
+                var activeCheck = WorkspacePipeInspector.ValidateAgainstRuntimePipe(
+                    resp.Status.WorkspacePath,
+                    resp.Status.PipePrefix,
+                    resp.Status.RuntimePipe,
+                    resolution.PipeSource);
+
+                configuredPrefix = activeCheck.ConfiguredPrefix;
+                configuredRuntimePipe = activeCheck.ConfiguredRuntimePipe;
+                pipeMismatch = activeCheck.PipeMismatch;
+                warningsToAdd.AddRange(activeCheck.Warnings);
+            }
+
+            resp.Status.WorkspaceConfiguredPipePrefix = configuredPrefix;
+            resp.Status.WorkspaceConfiguredRuntimePipe = configuredRuntimePipe;
+            resp.Status.PipeMismatch = pipeMismatch;
+
+            if (string.Equals(command, "status", StringComparison.OrdinalIgnoreCase))
+            {
+                var s = resp.Status;
+                var sessionText = string.IsNullOrWhiteSpace(s.ActiveSessionId) ? "none" : s.ActiveSessionId;
+                var workspaceText = string.IsNullOrWhiteSpace(s.WorkspacePath) ? "none" : s.WorkspacePath;
+                var mismatchSuffix = s.PipeMismatch
+                    ? $" [PIPE MISMATCH: workspace configures '{s.WorkspaceConfiguredRuntimePipe ?? "conflicting profiles"}']"
+                    : string.Empty;
+
+                resp.Message =
+                    $"Collector [{s.State}] PID={s.CollectorPid}: pipe='{s.PipePrefix}' " +
+                    $"(control='{s.ControlPipe}', runtime='{s.RuntimePipe}', source='{s.PipeSource ?? "default"}'), " +
+                    $"session='{sessionText}', workspace='{workspaceText}', processes={s.ConnectedProcessCount}, " +
+                    $"events={s.TotalEventsReceived}, markers={s.MarkerCount}, probes={s.ManifestProbeCount} (disabled={s.DisabledProbeCount}).{mismatchSuffix}";
+            }
+            else if (string.Equals(command, "start", StringComparison.OrdinalIgnoreCase) && resp.Ok)
+            {
+                var s = resp.Status;
+                resp.Message =
+                    $"Recording started for session '{s.ActiveSessionId}' on pipe '{s.PipePrefix}' " +
+                    $"(control='{s.ControlPipe}', runtime='{s.RuntimePipe}', source='{s.PipeSource ?? "default"}').";
+            }
+        }
+
+        foreach (var w in warningsToAdd)
+        {
+            if (!resp.Warnings.Contains(w, StringComparer.Ordinal))
+            {
+                resp.Warnings.Add(w);
+            }
+        }
     }
 
     private int OutputCollectorResponse(CollectorControlResponse resp, bool jsonMode)
     {
+        if (resp.Warnings is { Count: > 0 })
+        {
+            foreach (var warning in resp.Warnings)
+            {
+                _stderr.WriteLine($"WARN: {warning}");
+            }
+        }
+
         if (jsonMode)
         {
             WriteJson(resp);
@@ -658,7 +802,10 @@ public sealed class ProbeCliApp
         else if (resp.Status is not null && string.IsNullOrWhiteSpace(resp.Message))
         {
             var s = resp.Status;
-            _stdout.WriteLine($"Collector [{s.State}] PID={s.CollectorPid} pipe={s.PipePrefix} session={s.ActiveSessionId ?? "-"} processes={s.ConnectedProcessCount} events={s.TotalEventsReceived} markers={s.MarkerCount} probes={s.ManifestProbeCount} (disabled={s.DisabledProbeCount})");
+            _stdout.WriteLine(
+                $"Collector [{s.State}] PID={s.CollectorPid} pipe={s.PipePrefix} (control={s.ControlPipe}, runtime={s.RuntimePipe}, source={s.PipeSource ?? "default"}) " +
+                $"session={s.ActiveSessionId ?? "-"} workspace={s.WorkspacePath ?? "-"} processes={s.ConnectedProcessCount} events={s.TotalEventsReceived} " +
+                $"markers={s.MarkerCount} probes={s.ManifestProbeCount} (disabled={s.DisabledProbeCount})");
         }
 
         return ExitCodes.Success;
@@ -1223,20 +1370,20 @@ public sealed class ProbeCliApp
               probe playwright import <measurements.json> [--session <id|latest>] [--json]
               probe mcp
 
-              probe collect serve [--pipe <prefix>] [--manifest <path>] [--workspace <dir>] [--session <name>]
+              probe collect serve [--workspace <dir>] [--pipe <prefix>] [--manifest <path>] [--session <name>]
               probe collect start [--session <name>] [--scenario <label>] [--workspace <dir>] [--manifest <path>] [--pipe <prefix>] [--json]
-              probe collect stop [--pipe <prefix>] [--shutdown] [--json]
-              probe collect pause [--pipe <prefix>] [--json]
-              probe collect resume [--pipe <prefix>] [--json]
-              probe collect clear [--pipe <prefix>] [--json]
-              probe collect mark --name <label> [--phase point|start|end] [--details <text>] [--pipe <prefix>] [--json]
-              probe collect status [--pipe <prefix>] [--json]
-              probe collect processes [--pipe <prefix>] [--json]
+              probe collect stop [--workspace <dir>] [--pipe <prefix>] [--shutdown] [--json]
+              probe collect pause [--workspace <dir>] [--pipe <prefix>] [--json]
+              probe collect resume [--workspace <dir>] [--pipe <prefix>] [--json]
+              probe collect clear [--workspace <dir>] [--pipe <prefix>] [--json]
+              probe collect mark --name <label> [--phase point|start|end] [--details <text>] [--workspace <dir>] [--pipe <prefix>] [--json]
+              probe collect status [--workspace <dir>] [--pipe <prefix>] [--json]
+              probe collect processes [--workspace <dir>] [--pipe <prefix>] [--json]
 
-              probe probes list [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--pipe <prefix>] [--json]
-              probe probes enable [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--pipe <prefix>] [--json]
-              probe probes disable [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--pipe <prefix>] [--json]
-              probe probes reset [--pipe <prefix>] [--json]
+              probe probes list [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--workspace <dir>] [--pipe <prefix>] [--json]
+              probe probes enable [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--workspace <dir>] [--pipe <prefix>] [--json]
+              probe probes disable [--id <pat>] [--method <pat>] [--namespace <pat>] [--type <pat>] [--workspace <dir>] [--pipe <prefix>] [--json]
+              probe probes reset [--workspace <dir>] [--pipe <prefix>] [--json]
 
               probe sessions list [--json]
               probe analyze [--session <id|latest>] [--top <n>] [--depth <n>] [--json]

@@ -18,11 +18,37 @@ public static class ProbePipeNaming
         return $"probe-net-{hash}";
     }
 
+    public const string ControlPipeSuffix = "-control";
+    public const string RuntimePipeSuffix = "-runtime";
+
     public static string GetControlPipeName(string? prefix = null) =>
-        $"{(string.IsNullOrWhiteSpace(prefix) ? GetDefaultPipePrefix() : prefix.Trim())}-control";
+        $"{(string.IsNullOrWhiteSpace(prefix) ? GetDefaultPipePrefix() : prefix.Trim())}{ControlPipeSuffix}";
 
     public static string GetRuntimePipeName(string? prefix = null) =>
-        $"{(string.IsNullOrWhiteSpace(prefix) ? GetDefaultPipePrefix() : prefix.Trim())}-runtime";
+        $"{(string.IsNullOrWhiteSpace(prefix) ? GetDefaultPipePrefix() : prefix.Trim())}{RuntimePipeSuffix}";
+
+    public static bool TryExtractPrefixFromRuntimePipe(string? runtimePipeName, out string prefix)
+    {
+        prefix = string.Empty;
+        if (string.IsNullOrWhiteSpace(runtimePipeName))
+        {
+            return false;
+        }
+
+        var trimmed = runtimePipeName.Trim();
+        if (trimmed.Length > RuntimePipeSuffix.Length &&
+            trimmed.EndsWith(RuntimePipeSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            var candidate = trimmed[..^RuntimePipeSuffix.Length].Trim();
+            if (!string.IsNullOrWhiteSpace(candidate))
+            {
+                prefix = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
 }
 
 public sealed class ScenarioMarker
@@ -70,10 +96,15 @@ public sealed class CollectorStatus
     public string PipePrefix { get; set; } = string.Empty;
     public string ControlPipe { get; set; } = string.Empty;
     public string RuntimePipe { get; set; } = string.Empty;
+    public string? PipeSource { get; set; }
     public int CollectorPid { get; set; }
     public string State { get; set; } = "idle";
     public string? ActiveSessionId { get; set; }
     public string? SessionDirectory { get; set; }
+    public string? WorkspacePath { get; set; }
+    public string? WorkspaceConfiguredPipePrefix { get; set; }
+    public string? WorkspaceConfiguredRuntimePipe { get; set; }
+    public bool PipeMismatch { get; set; }
     public int ConnectedProcessCount { get; set; }
     public long TotalEventsReceived { get; set; }
     public int MarkerCount { get; set; }
@@ -111,4 +142,5 @@ public sealed class CollectorControlResponse
     public List<RuntimeProbeState>? Probes { get; set; }
     public List<string>? AffectedProbeIds { get; set; }
     public int NotifiedProcesses { get; set; }
+    public List<string> Warnings { get; set; } = [];
 }

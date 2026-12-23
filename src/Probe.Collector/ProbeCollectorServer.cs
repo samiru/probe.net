@@ -89,7 +89,7 @@ public sealed class ProbeCollectorServer : IAsyncDisposable
         var cmd = (req.Command ?? string.Empty).Trim().ToLowerInvariant();
         return cmd switch
         {
-            "status" => new CollectorControlResponse { Ok = true, Status = BuildStatusSnapshot() },
+            "status" => BuildStatusResponse(),
             "start" => await HandleStartAsync(req, ct).ConfigureAwait(false),
             "stop" => await HandleStopAsync(req, ct).ConfigureAwait(false),
             "pause" => await HandlePauseAsync(ct).ConfigureAwait(false),
@@ -490,7 +490,7 @@ public sealed class ProbeCollectorServer : IAsyncDisposable
         return new CollectorControlResponse
         {
             Ok = true,
-            Message = $"Recording started for session '{sessionId}'.",
+            Message = $"Recording started for session '{sessionId}' on pipe '{_pipePrefix}' (control='{_controlPipeName}', runtime='{_runtimePipeName}').",
             NotifiedProcesses = notified,
             Status = BuildStatusSnapshot()
         };
@@ -922,11 +922,30 @@ public sealed class ProbeCollectorServer : IAsyncDisposable
         _processEventWriters.Clear();
     }
 
+    private CollectorControlResponse BuildStatusResponse()
+    {
+        var status = BuildStatusSnapshot();
+        var sessionText = string.IsNullOrWhiteSpace(status.ActiveSessionId) ? "none" : status.ActiveSessionId;
+        var workspaceText = string.IsNullOrWhiteSpace(status.WorkspacePath) ? "none" : status.WorkspacePath;
+        return new CollectorControlResponse
+        {
+            Ok = true,
+            Message =
+                $"Collector [{status.State}] PID={status.CollectorPid}: pipe='{status.PipePrefix}' (control='{status.ControlPipe}', runtime='{status.RuntimePipe}'), " +
+                $"session='{sessionText}', workspace='{workspaceText}', processes={status.ConnectedProcessCount}, events={status.TotalEventsReceived}, " +
+                $"markers={status.MarkerCount}, probes={status.ManifestProbeCount} (disabled={status.DisabledProbeCount}).",
+            Status = status
+        };
+    }
+
     private CollectorStatus BuildStatusSnapshot()
     {
         var processes = BuildProcessList();
         lock (_stateLock)
         {
+            var workspacePath = string.IsNullOrWhiteSpace(_activeSession?.WorkspacePath)
+                ? null
+                : _activeSession.WorkspacePath;
             return new CollectorStatus
             {
                 PipePrefix = _pipePrefix,
@@ -936,6 +955,7 @@ public sealed class ProbeCollectorServer : IAsyncDisposable
                 State = _state,
                 ActiveSessionId = _activeSession?.SessionId,
                 SessionDirectory = _activeSessionDir,
+                WorkspacePath = workspacePath,
                 ConnectedProcessCount = processes.Count(p => p.IsConnected),
                 TotalEventsReceived = _totalEventsReceived,
                 MarkerCount = _markerSequence,

@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Probe.Core.Collector;
+using Probe.Core.Json;
 using Probe.Core.Manifest;
 
 namespace Probe.Build;
@@ -53,11 +54,19 @@ public static class VisualStudioWorkflowPreparer
             }
         }
 
+        state.CollectorPipePrefix = resolvedPrefix;
+        state.CollectorRuntimePipe = runtimePipe;
+        if (!string.IsNullOrWhiteSpace(state.WorkspacePath) && Directory.Exists(state.WorkspacePath))
+        {
+            var statePath = Path.Combine(state.WorkspacePath, "workspace-state.json");
+            File.WriteAllText(statePath, JsonSerializer.Serialize(state, ProbeJson.Pretty));
+        }
+
         var instructions =
-            $"1. Start collector: probe collect start --session {state.Session} --workspace \"{state.WorkspacePath}\" --pipe {resolvedPrefix}\n" +
+            $"1. Start collector: probe collect start --session {state.Session} --workspace \"{state.WorkspacePath}\" (auto-uses pipe '{resolvedPrefix}', or pass --pipe {resolvedPrefix})\n" +
             $"2. Open isolated solution in Visual Studio: \"{state.IsolatedSolutionPath}\"\n" +
             $"3. Select launch profile \"{LaunchProfileName}\" and press F5.\n" +
-            $"4. Verify live attachment: probe collect processes --pipe {resolvedPrefix} --json";
+            $"4. Verify live attachment: probe collect processes --workspace \"{state.WorkspacePath}\" --json";
 
         return new VisualStudioPrepResult(
             state.IsolatedSolutionPath,

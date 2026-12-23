@@ -15,7 +15,7 @@
   - `src/Probe.Core`: Plan schema & validator, glob matching, manifest, checksums, telemetry, IPC, runtime diagnostics, and Playwright models.
   - `src/Probe.Runtime` (`net8.0`, zero external dependencies): `ProbeScope` (W3C `Activity` / `ActivitySource("Probe.Runtime")`, `RecordBranchHit`, `RecordCounter`, `RecordValue`), `ProbeLoopScope`, `AsyncLocal<InvocationFrame?>`, bounded channel JSONL writer, `ProbeIpcClient` (`PipeOptions.CurrentUserOnly`, `hello_ack`), `ProbeDiagnosticsListener` (`System.Runtime` EventCounters + GC/ThreadPool snapshots).
   - `src/Probe.Roslyn`: `MsBuildWorkspaceLoader`, `MethodEligibilityAnalyzer`, `CompositeProbeRewriter` (all 9 probe kinds: `method`, `await`, `invocation`, `loop`, `branch`, `block`, `statement`, `counter`, safe `value`), `RoslynInstrumentationEngine`.
-  - `src/Probe.Build`: `IsolatedWorkspaceBuilder`, `VisualStudioWorkflowPreparer` (Workflow B isolated `launchSettings.json`).
+  - `src/Probe.Build`: `IsolatedWorkspaceBuilder`, `VisualStudioWorkflowPreparer` (Workflow B isolated `launchSettings.json`), `WorkspacePipeInspector` (automatic workspace `PROBE_COLLECTOR_PIPE` resolution & mismatch validation).
   - `src/Probe.Collector`: `SessionStore` (including `diagnostics-*.jsonl` and `playwright.json`), `InstrumentedProcessRunner`, `ProbeCollectorServer`, `ProbeCollectorClient`.
   - `src/Probe.Analysis`: `IntervalUnionCalculator`, `SessionAnalyzer` (cross-process W3C stitching, runtime diagnostics summary, Playwright browser-to-server correlation), `BlazorDiagnosticsAnalyzer`, `TimelineAndComparisonEngine`, `MarkdownReportExporter`.
   - `src/Probe.Cli`: Deterministic `probe` CLI + `ProbeMcpServer` (`probe mcp` stdio JSON-RPC 2.0 server exposing 14 tools).
@@ -29,11 +29,11 @@
   - Enabled probe (JSONL, no Activity): `1,036.9 ns/call`, `673.2 B/call`, `0 dropped`
   - Enabled probe (JSONL + W3C Activity): `1,545.3 ns/call`, `1,089.3 B/call`, `0 dropped`
   - Concurrent async (64 workers x 1k = 64k spans): `70.36 ms` total (`1,099.3 ns/span`), `0 dropped`
-- Automated test suites (**46/46 passed, 0 failed, 0 skipped**):
-  - `Probe.Core.Tests`: 17/17 passed
+- Automated test suites (**87/87 passed, 0 failed, 0 skipped**):
+  - `Probe.Core.Tests`: 47/47 passed
   - `Probe.Runtime.Tests`: 9/9 passed
-  - `Probe.Roslyn.Tests`: 12/12 passed
-  - `Probe.IntegrationTests`: 8/8 passed
+  - `Probe.Roslyn.Tests`: 16/16 passed
+  - `Probe.IntegrationTests`: 15/15 passed
 
 ## Known Limitations
 - Blazor instrumentation targets `.razor.cs` code-behind files; inline `@code` blocks in `.razor` files and optional SQLite session indexing are documented as future enhancements (`docs/razor-and-hot-reload.md`, `docs/limitations.md`).

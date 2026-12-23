@@ -221,7 +221,9 @@ public sealed class ProbeMcpServer
                 list.Add("collect");
                 list.Add(GetStr("action") ?? "status");
                 if (GetStr("session") is { } csess) { list.Add("--session"); list.Add(csess); }
+                if (GetStr("scenario") is { } cscen) { list.Add("--scenario"); list.Add(cscen); }
                 if (GetStr("workspace") is { } cws) { list.Add("--workspace"); list.Add(cws); }
+                if (GetStr("manifest") is { } cman) { list.Add("--manifest"); list.Add(cman); }
                 if (GetStr("pipe") is { } cpipe) { list.Add("--pipe"); list.Add(cpipe); }
                 if (GetStr("name") is { } cname) { list.Add("--name"); list.Add(cname); }
                 if (GetBool("shutdown")) list.Add("--shutdown");
@@ -233,7 +235,10 @@ public sealed class ProbeMcpServer
                 list.Add(GetStr("action") ?? "list");
                 if (GetStr("id") is { } pid) { list.Add("--id"); list.Add(pid); }
                 if (GetStr("method") is { } pm) { list.Add("--method"); list.Add(pm); }
+                if (GetStr("type") is { } pt) { list.Add("--type"); list.Add(pt); }
                 if (GetStr("namespace") is { } pns) { list.Add("--namespace"); list.Add(pns); }
+                if (GetStr("project") is { } pproj) { list.Add("--project"); list.Add(pproj); }
+                if (GetStr("workspace") is { } pws) { list.Add("--workspace"); list.Add(pws); }
                 if (GetStr("pipe") is { } ppipe) { list.Add("--pipe"); list.Add(ppipe); }
                 list.Add("--json");
                 return list;
@@ -285,8 +290,8 @@ public sealed class ProbeMcpServer
         ToolDef("probe_timeline", "Retrieve chronological timeline of spans and scenario markers.", new { type = "object", properties = new { session = new { type = "string" }, limit = new { type = "integer" } } }),
         ToolDef("probe_compare", "Compare baseline and current sessions for improvements and regressions.", new { type = "object", required = new[] { "baseline", "current" }, properties = new { baseline = new { type = "string" }, current = new { type = "string" } } }),
         ToolDef("probe_query", "Filter session invocations by method, type, or namespace.", new { type = "object", properties = new { session = new { type = "string" }, method = new { type = "string" }, type = new { type = "string" }, @namespace = new { type = "string" } } }),
-        ToolDef("probe_collect_control", "Control live local collector (start, stop, pause, resume, clear, mark, status, processes).", new { type = "object", required = new[] { "action" }, properties = new { action = new { type = "string" }, session = new { type = "string" }, workspace = new { type = "string" }, pipe = new { type = "string" }, name = new { type = "string" }, shutdown = new { type = "boolean" } } }),
-        ToolDef("probe_probes_control", "Inspect or toggle live probes without restarting the app (list, enable, disable, reset).", new { type = "object", required = new[] { "action" }, properties = new { action = new { type = "string" }, id = new { type = "string" }, method = new { type = "string" }, @namespace = new { type = "string" }, pipe = new { type = "string" } } })
+        ToolDef("probe_collect_control", "Control live local collector (start, stop, pause, resume, clear, mark, status, processes). When workspace is provided without pipe, automatically resolves the workspace's PROBE_COLLECTOR_PIPE and warns on mismatches; status reports exact pipe, source, and active session.", new { type = "object", required = new[] { "action" }, properties = new { action = new { type = "string" }, session = new { type = "string" }, scenario = new { type = "string" }, workspace = new { type = "string" }, manifest = new { type = "string" }, pipe = new { type = "string" }, name = new { type = "string" }, shutdown = new { type = "boolean" } } }),
+        ToolDef("probe_probes_control", "Inspect or toggle live probes without restarting the app (list, enable, disable, reset). Accepts optional workspace to auto-resolve the collector pipe.", new { type = "object", required = new[] { "action" }, properties = new { action = new { type = "string" }, id = new { type = "string" }, method = new { type = "string" }, type = new { type = "string" }, @namespace = new { type = "string" }, project = new { type = "string" }, workspace = new { type = "string" }, pipe = new { type = "string" } } })
     ];
 
     private static object ToolDef(string name, string description, object inputSchema) => new

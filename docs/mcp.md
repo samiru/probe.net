@@ -39,5 +39,5 @@ probe mcp
 | `probe_timeline` | Chronological timeline of spans and scenario markers |
 | `probe_compare` | Baseline vs. current regression/improvement comparison |
 | `probe_query` | Filtered invocation/symbol query |
-| `probe_collect_control` | Live collector actions (`start`, `stop`, `pause`, `resume`, `clear`, `mark`, `status`, `processes`) |
-| `probe_probes_control` | Live probe toggling (`list`, `enable`, `disable`, `reset`) without restarting the app |
+| `probe_collect_control` | Live collector actions (`start`, `stop`, `pause`, `resume`, `clear`, `mark`, `status`, `processes`); passing `workspace` without `pipe` auto-resolves & validates `PROBE_COLLECTOR_PIPE`, warns on mismatches, and `status` reports exact pipe, source, and active session |
+| `probe_probes_control` | Live probe toggling (`list`, `enable`, `disable`, `reset`) without restarting the app; accepts optional `workspace` to auto-resolve the collector pipe |

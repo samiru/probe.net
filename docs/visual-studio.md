@@ -27,7 +27,9 @@ Your original repository's `Properties/launchSettings.json` and source files rem
 ### 2. Start the Local Collector
 
 ```powershell
-probe collect start --session my-session --workspace <isolated-workspace> --pipe my-session --json
+# Passing --workspace automatically resolves the pipe configured in the workspace's launchSettings.json / workspace-state.json.
+# Passing a conflicting --pipe emits an explicit pipe-mismatch warning.
+probe collect start --session my-session --workspace <isolated-workspace> --json
 ```
 
 ### 3. Debug in Visual Studio (F5)

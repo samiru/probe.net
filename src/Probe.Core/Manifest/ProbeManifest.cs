@@ -66,6 +66,8 @@ public sealed class WorkspaceState
     public DateTime InstrumentedUtc { get; set; }
     public DateTime? LastBuiltUtc { get; set; }
     public bool BuildSucceeded { get; set; }
+    public string? CollectorPipePrefix { get; set; }
+    public string? CollectorRuntimePipe { get; set; }
     public Dictionary<string, string> BuiltProjectOutputs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> InstrumentedProjects { get; set; } = [];
 }
