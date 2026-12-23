@@ -20,6 +20,27 @@ Probe.NET bridges that gap with a deterministic, LLM-free CLI and Roslyn pipelin
 
 ---
 
+## When to Use Probe.NET vs. Visual Studio / .NET Profilers
+
+Visual Studio and the .NET SDK already provide strong profiling tools (`VSDiagnostics` / VS Performance Profiler Instrumentation, CPU Usage, `dotnet-trace`, `dotnet-counters`, ETW/EventPipe). Probe.NET is **not a replacement** for them — it fills a specific gap for declarative, sub-method, agent-driven investigations:
+
+| Capability | Visual Studio / `dotnet-trace` (ETW / IL) | Probe.NET (Roslyn + Live Collector) |
+|---|---|---|
+| **Zero build/source transformation** | Strong — runs directly on existing builds | Requires an isolated workspace copy & build |
+| **Third-party library & runtime visibility** (EF Core, ASP.NET Core, SQL drivers, JIT/GC stacks) | Full stack visibility via sampling/ETW | Own source code only; external time shows in `unexplainedElapsedMs` + `System.Runtime` counters |
+| **Declarative, pre-validated plan (`plan.json`)** | UI / coarse CLI config; no AST `plan preview` | First-class JSON plan with schema validation & symbol/skip preview |
+| **Inside-method granularity** (`await`, `loop`, `branch`, `block`, `invocation`, `counter`, safe `value`) | Function boundaries (enter/exit) only | Semantic C# statement/control-flow probes with `#line` preservation |
+| **Live probe toggling & scenario control without restart** | Typically requires a new profiling session | Toggle probes (`probes enable/disable`), `clear`, `pause/resume`, and `mark` live over named pipes |
+| **External AI agent integration** (Copilot CLI, Claude Code, MCP clients) | `.diagsession` is UI-centric / VS IDE-bound | Deterministic CLI (`--json`) + stdio MCP server (`probe mcp`) with compact summaries & `compare` |
+
+**Recommended hybrid workflow:**
+1. **Coarse localization:** Start with Visual Studio CPU Usage or `dotnet-trace` when you do not yet know which layer or third-party library is slow.
+2. **Surgical drill-down & regression verification:** Switch to Probe.NET with a targeted `plan.json` on the suspect types/methods to inspect exact `await`/loop/branch timings, mark user scenarios live (including alongside VS F5 debugging), and verify fixes with `probe compare`.
+
+See [docs/limitations.md](docs/limitations.md) and [ADR-014 in DECISIONS.md](DECISIONS.md) for detailed trade-offs.
+
+---
+
 ## How It Works
 
 ```mermaid
